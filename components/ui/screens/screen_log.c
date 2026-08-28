@@ -40,7 +40,7 @@ static void clear_cb(lv_event_t *e) {
     refresh();
 }
 
-static void back_cb(lv_event_t *e) { ui_nav_show_diagnostics(); }
+static void back_cb(lv_event_t *e) { ui_nav_back(); }
 
 static void create(void *arg) {
     ESP_LOGI(TAG, "Screen Create");

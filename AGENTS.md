@@ -20,6 +20,9 @@
 - Prefix public APIs with the module (`hal_`, `ui_`, `wifi_`, `settings_`, `nx8_`, `ha_`) and place headers in `components/<module>/include`.
 - Favor `ESP_ERROR_CHECK`, return `esp_err_t` for failures, and keep LVGL calls on the LVGL task/port where applicable. `ui_nav` takes `lvgl_port_lock()` for you; anything else touching widgets from another task must take it too.
 - Never block the `nx8_rx`/`nx8_tx` tasks on the network or the LVGL lock: an unanswered supervision poll trips the panel's service LED. Status observers run on `nx8_notify` for exactly this reason.
+- Screens are plain `ui_screen_t` structs: `create`/`destroy`, optional `on_status` (panel state changed) and `on_tick` (~1 Hz, for anything that changes without the panel changing -- link state, counters, timeouts). `ui_nav` owns the single tick timer; never create a per-screen one.
+- Navigation keeps a shallow history: use `ui_nav_back()` for Back rather than naming a destination, mark flow steps `transient` so Back never lands on them, and use `ui_nav_restart_wifi_setup()` for a flow restart rather than a drill-down.
+- Every screen needs a way out. A spinner with no cancel and no timeout is indistinguishable from a hang.
 - LVGL is built with `CONFIG_LV_OS_NONE`, so it does no locking of its own. Anything touching LVGL from another task must hold `lvgl_port_lock()` -- including `lv_async_call`, which allocates. Use `ui_nav_post()` rather than calling it directly.
 - When adding a bus behaviour, add a counter to `nx8_panel_diag_t` or `nx8_bus_stats_t` and a trace annotation. A failure that only shows up as "nothing happened" costs hours on real hardware.
 

@@ -27,4 +27,5 @@ static void create(void *arg) {
 const ui_screen_t screen_boot = {
     .create = create,
     .destroy = NULL,
+    .transient = true,
 };

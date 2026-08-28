@@ -16,6 +16,10 @@ static const char *TAG = "screen_panel";
 /* How long a rejected arm/disarm message stays on screen. */
 #define MESSAGE_MS 3000
 
+/* How long to show "sending" before admitting the panel never reacted. A
+ * command waits for a free bus slot and may be retried, so this is generous. */
+#define PENDING_MS 12000
+
 static lv_obj_t *status_card;
 static lv_obj_t *state_label;
 static lv_obj_t *detail_label;
@@ -24,6 +28,12 @@ static lv_obj_t *link_label;
 static lv_obj_t *zone_wrap;
 static lv_obj_t *zone_chip[NX8_MAX_ZONES];
 static lv_timer_t *message_timer;
+
+/* What we asked for and when, so the user sees something happen immediately
+ * rather than tapping again because nothing moved. */
+static const char *pending_action;
+static uint32_t pending_since;
+static nx8_arm_state_t last_state = NX8_ARM_UNKNOWN;
 
 static lv_color_t state_color(nx8_arm_state_t state) {
     switch (state) {
@@ -44,20 +54,38 @@ static void clear_message(lv_timer_t *timer) {
 
 static void show_message(const char *text) {
     if (!message_label) return;
+    pending_action = NULL;
+    lv_obj_set_style_text_color(message_label, UI_COL_PENDING, 0);
     lv_label_set_text(message_label, text);
     if (message_timer) lv_timer_del(message_timer);
     message_timer = lv_timer_create(clear_message, MESSAGE_MS, NULL);
     lv_timer_set_repeat_count(message_timer, 1);
 }
 
+static void begin_pending(const char *what) {
+    pending_action = what;
+    pending_since = lv_tick_get();
+    if (message_label) {
+        lv_label_set_text_fmt(message_label, "%s ...", what);
+        lv_obj_set_style_text_color(message_label, UI_COL_TEXT, 0);
+    }
+}
+
+static void end_pending(void) {
+    pending_action = NULL;
+    if (message_label) lv_label_set_text(message_label, "");
+}
+
 static void arm_away_cb(lv_event_t *e) {
     esp_err_t err = nx8_panel_arm_away();
     if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+    else begin_pending("Arming away");
 }
 
 static void arm_stay_cb(lv_event_t *e) {
     esp_err_t err = nx8_panel_arm_stay();
     if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+    else begin_pending("Arming stay");
 }
 
 static void disarm_cb(lv_event_t *e) {
@@ -68,6 +96,7 @@ static void disarm_cb(lv_event_t *e) {
         return;
     }
     if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+    else begin_pending("Disarming");
 }
 
 static void settings_cb(lv_event_t *e) { ui_nav_show_settings(); }
@@ -135,7 +164,25 @@ static void refresh(const nx8_panel_status_t *st) {
     update_link_label();
 }
 
-static void on_status(const nx8_panel_status_t *status) { refresh(status); }
+static void on_status(const nx8_panel_status_t *status) {
+    /* The panel actually moved, so whatever we asked for has landed. */
+    if (pending_action && status->state != last_state) end_pending();
+    last_state = status->state;
+    refresh(status);
+}
+
+/*
+ * Wi-Fi and broker state change without the alarm changing, so the header
+ * needs its own pulse -- it used to sit on a stale IP indefinitely whenever
+ * the panel was quiet. Also expires a pending action that went nowhere.
+ */
+static void on_tick(void) {
+    update_link_label();
+
+    if (pending_action && lv_tick_elaps(pending_since) > PENDING_MS) {
+        show_message("No response from panel");
+    }
+}
 
 static void create(void *arg) {
     ESP_LOGI(TAG, "Screen Create");
@@ -201,6 +248,15 @@ static void create(void *arg) {
     lv_obj_set_style_pad_row(zone_wrap, 5, 0);
     lv_obj_set_style_pad_column(zone_wrap, 5, 0);
 
+    /* Eight zones fit; a zone expander takes it past that, and
+     * lv_obj_remove_style_all() above left no scrollbar to hint at it. */
+    lv_obj_set_scroll_dir(zone_wrap, LV_DIR_VER);
+    lv_obj_set_style_bg_opa(zone_wrap, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(zone_wrap, UI_COL_MUTED, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(zone_wrap, LV_OPA_50, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(zone_wrap, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(zone_wrap, 2, LV_PART_SCROLLBAR);
+
     for (int z = 0; z < nx8_panel_zone_count(); z++) {
         lv_obj_t *chip = lv_obj_create(zone_wrap);
         lv_obj_remove_style_all(chip);
@@ -239,6 +295,8 @@ static void destroy(void) {
         lv_timer_del(message_timer);
         message_timer = NULL;
     }
+    pending_action = NULL;
+    for (int z = 0; z < NX8_MAX_ZONES; z++) zone_chip[z] = NULL;
     status_card = NULL;
     state_label = NULL;
     detail_label = NULL;
@@ -251,4 +309,5 @@ const ui_screen_t screen_panel = {
     .create = create,
     .destroy = destroy,
     .on_status = on_status,
+    .on_tick = on_tick,
 };

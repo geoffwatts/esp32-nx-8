@@ -76,17 +76,43 @@ static void key_cb(lv_event_t *e) {
     refresh_entry();
 }
 
-static void forget_cb(lv_event_t *e) {
+/* Closing deletes the box the pressed button lives in, so defer it. */
+static void confirm_no_cb(lv_event_t *e) {
+    lv_msgbox_close_async(lv_event_get_user_data(e));
+}
+
+static void confirm_yes_cb(lv_event_t *e) {
     settings_clear_code();
     nx8_panel_set_code(NULL);
     memset(entry, 0, sizeof(entry));
     refresh_entry();
     lv_label_set_text(hint_label, "Code cleared; remote disarm is off");
+    lv_msgbox_close_async(lv_event_get_user_data(e));
+}
+
+/* Confirm first: this sits next to Cancel, and one mis-tap silently ends the
+ * ability to disarm from the screen or from Home Assistant. */
+static void forget_cb(lv_event_t *e) {
+    if (!nx8_panel_has_code()) return;
+
+    lv_obj_t *box = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(box, "Forget the code?");
+    lv_msgbox_add_text(box, "Disarming from this screen and from Home Assistant "
+                            "will stop working. Arming is unaffected.");
+
+    lv_obj_t *no = lv_msgbox_add_footer_button(box, "Keep");
+    lv_obj_add_event_cb(no, confirm_no_cb, LV_EVENT_CLICKED, box);
+
+    lv_obj_t *yes = lv_msgbox_add_footer_button(box, "Forget");
+    lv_obj_set_style_bg_color(yes, UI_COL_ALARM, 0);
+    lv_obj_add_event_cb(yes, confirm_yes_cb, LV_EVENT_CLICKED, box);
+
+    lv_obj_center(box);
 }
 
 static void back_cb(lv_event_t *e) {
     memset(entry, 0, sizeof(entry));
-    ui_nav_show_panel();
+    ui_nav_back();
 }
 
 static void create(void *arg) {
@@ -116,11 +142,9 @@ static void create(void *arg) {
     lv_obj_set_width(hint_label, LV_PCT(100));
     lv_label_set_long_mode(hint_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(hint_label, UI_COL_MUTED, 0);
-    lv_label_set_text(hint_label,
-                      nx8_panel_has_code()
-                          ? "A code is already stored. Enter a new one to replace it."
-                          : "Stored so this panel and Home Assistant can disarm. "
-                            "Use a dedicated user code, not the master code.");
+    lv_label_set_text(hint_label, nx8_panel_has_code()
+                                      ? "A code is stored. Enter a new one to replace it."
+                                      : "Use a dedicated user code, not the master.");
 
     lv_obj_t *pad = lv_buttonmatrix_create(scr);
     lv_buttonmatrix_set_map(pad, keymap);

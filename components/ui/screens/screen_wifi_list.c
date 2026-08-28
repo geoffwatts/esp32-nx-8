@@ -34,7 +34,7 @@ static void wifi_btn_event(lv_event_t *e) {
 
 
 
-static void back_cb(lv_event_t *e) { ui_nav_show_panel(); }
+static void back_cb(lv_event_t *e) { ui_nav_back(); }
 
 static void update_list_async(void *arg) {
     if (!list) return;

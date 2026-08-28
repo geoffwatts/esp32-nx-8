@@ -23,6 +23,17 @@ static const char *TAG = "ui_nav";
 
 static const ui_screen_t *current_screen;
 
+/* Shallow navigation history. Four is more than the UI is deep, and dropping
+ * the oldest is better than refusing to move. */
+#define NAV_DEPTH 4
+static const ui_screen_t *nav_stack[NAV_DEPTH];
+static int nav_depth;
+
+/* One timer for the whole UI rather than one per screen; screens opt in with
+ * on_tick and cannot leak it. */
+#define TICK_MS 1000
+static lv_timer_t *tick_timer;
+
 /* Screen arguments are copied here so they stay valid across the cleanup that
  * destroys the widget the caller read them from. */
 static char pending_arg[64];
@@ -47,6 +58,20 @@ static void screen_reset(lv_obj_t *scr) {
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(scr, UI_COL_BG, 0);
     lv_obj_set_style_text_color(scr, UI_COL_TEXT, 0);
+}
+
+static void nav_push(const ui_screen_t *screen) {
+    if (!screen || screen->transient) return;
+
+    if (nav_depth == NAV_DEPTH) {
+        for (int i = 1; i < NAV_DEPTH; i++) nav_stack[i - 1] = nav_stack[i];
+        nav_depth--;
+    }
+    nav_stack[nav_depth++] = screen;
+}
+
+static void tick_cb(lv_timer_t *timer) {
+    if (current_screen && current_screen->on_tick) current_screen->on_tick();
 }
 
 static void screen_switch(const ui_screen_t *next, const char *arg) {
@@ -75,6 +100,12 @@ static void screen_switch(const ui_screen_t *next, const char *arg) {
         current_screen->create(arg ? pending_arg : NULL);
     }
 
+    /* Start ticking only once something wants it, and keep the single timer
+     * for the life of the program rather than churning it per screen. */
+    if (current_screen && current_screen->on_tick && !tick_timer) {
+        tick_timer = lv_timer_create(tick_cb, TICK_MS, NULL);
+    }
+
     if (locked) lvgl_port_unlock();
 }
 
@@ -94,27 +125,58 @@ void ui_nav_post(void (*fn)(void *), void *arg) {
     if (locked) lvgl_port_unlock();
 }
 
-void ui_nav_init(void) { current_screen = NULL; }
+void ui_nav_init(void) {
+    current_screen = NULL;
+    nav_depth = 0;
+}
+
+void ui_nav_back(void) {
+    const ui_screen_t *previous = nav_depth ? nav_stack[--nav_depth] : NULL;
+
+    if (!previous) {
+        ui_nav_show_panel();
+        return;
+    }
+    screen_switch(previous, NULL);
+}
+
+/** Go somewhere, remembering the current screen so Back can return. */
+static void screen_open(const ui_screen_t *next, const char *arg) {
+    nav_push(current_screen);
+    screen_switch(next, arg);
+}
 
 void ui_nav_show_boot(void) { screen_switch(&screen_boot, NULL); }
 
-void ui_nav_show_wifi_list(void) { screen_switch(&screen_wifi_list, NULL); }
+void ui_nav_show_wifi_list(void) { screen_open(&screen_wifi_list, NULL); }
+
+void ui_nav_restart_wifi_setup(void) {
+    /* Picking a network again after a failed attempt is a restart, not a
+     * drill-down: leaving history behind would make Back reopen the password
+     * screen for the network that just failed. */
+    nav_depth = 0;
+    screen_switch(&screen_wifi_list, NULL);
+}
 
 void ui_nav_show_wifi_password(const char *ssid) {
     ESP_LOGI(TAG, "password entry for %s", ssid ? ssid : "(none)");
-    screen_switch(&screen_wifi_password, ssid);
+    screen_open(&screen_wifi_password, ssid);
 }
 
-void ui_nav_show_wifi_connect(void) { screen_switch(&screen_wifi_connect, NULL); }
+void ui_nav_show_wifi_connect(void) { screen_open(&screen_wifi_connect, NULL); }
 
-void ui_nav_show_panel(void) { screen_switch(&screen_panel, NULL); }
+void ui_nav_show_panel(void) {
+    /* The keypad is home: arriving here ends any journey. */
+    nav_depth = 0;
+    screen_switch(&screen_panel, NULL);
+}
 
-void ui_nav_show_settings(void) { screen_switch(&screen_settings, NULL); }
+void ui_nav_show_settings(void) { screen_open(&screen_settings, NULL); }
 
-void ui_nav_show_mqtt_setup(void) { screen_switch(&screen_mqtt_setup, NULL); }
+void ui_nav_show_mqtt_setup(void) { screen_open(&screen_mqtt_setup, NULL); }
 
-void ui_nav_show_code_setup(void) { screen_switch(&screen_code_setup, NULL); }
+void ui_nav_show_code_setup(void) { screen_open(&screen_code_setup, NULL); }
 
-void ui_nav_show_diagnostics(void) { screen_switch(&screen_diagnostics, NULL); }
+void ui_nav_show_diagnostics(void) { screen_open(&screen_diagnostics, NULL); }
 
-void ui_nav_show_log(void) { screen_switch(&screen_log, NULL); }
+void ui_nav_show_log(void) { screen_open(&screen_log, NULL); }

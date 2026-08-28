@@ -16,9 +16,8 @@
 
 static const char *TAG = "screen_diagnostics";
 
-/* Counters move continuously, so the page refreshes itself rather than
- * showing whatever happened to be true when it was opened. */
-#define REFRESH_MS 1000
+/* Counters move continuously, so the page refreshes rather than showing
+ * whatever happened to be true when it was opened. */
 
 typedef struct {
     const char *label;
@@ -53,7 +52,6 @@ static stat_row_t s_rows[ROW_COUNT] = {
 };
 
 static lv_obj_t *trace_switch;
-static lv_timer_t *refresh_timer;
 
 static void set_row(int row, const char *fmt, ...) {
     char buf[32];
@@ -66,7 +64,7 @@ static void set_row(int row, const char *fmt, ...) {
     lv_label_set_text(s_rows[row].value, buf);
 }
 
-static void refresh(lv_timer_t *timer) {
+static void refresh(void) {
     nx8_panel_diag_t panel;
     nx8_bus_stats_t bus;
     ha_mqtt_stats_t mqtt;
@@ -98,7 +96,7 @@ static void trace_cb(lv_event_t *e) {
 }
 
 static void log_cb(lv_event_t *e) { ui_nav_show_log(); }
-static void back_cb(lv_event_t *e) { ui_nav_show_settings(); }
+static void back_cb(lv_event_t *e) { ui_nav_back(); }
 
 static void add_row(lv_obj_t *parent, int row) {
     lv_obj_t *line = lv_obj_create(parent);
@@ -179,15 +177,10 @@ static void create(void *arg) {
     lv_label_set_text(log_label, "View log");
     lv_obj_center(log_label);
 
-    refresh(NULL);
-    refresh_timer = lv_timer_create(refresh, REFRESH_MS, NULL);
+    refresh();
 }
 
 static void destroy(void) {
-    if (refresh_timer) {
-        lv_timer_del(refresh_timer);
-        refresh_timer = NULL;
-    }
     for (int i = 0; i < ROW_COUNT; i++) s_rows[i].value = NULL;
     trace_switch = NULL;
 }
@@ -195,4 +188,5 @@ static void destroy(void) {
 const ui_screen_t screen_diagnostics = {
     .create = create,
     .destroy = destroy,
+    .on_tick = refresh,
 };

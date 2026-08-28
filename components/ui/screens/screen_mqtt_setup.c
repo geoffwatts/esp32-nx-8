@@ -22,6 +22,12 @@ static lv_obj_t *ta_pass;
 static lv_obj_t *keyboard;
 static lv_obj_t *hint;
 
+/* Set while Save is waiting to hear whether the broker answered. */
+static bool waiting;
+static uint32_t waiting_since;
+
+#define CONNECT_TIMEOUT_MS 15000
+
 static void keyboard_show(lv_obj_t *ta) {
     lv_keyboard_set_textarea(keyboard, ta);
     lv_obj_remove_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
@@ -62,23 +68,56 @@ static void save_cb(lv_event_t *e) {
         return;
     }
 
-    /* Rebuild the client so the new credentials take effect immediately. */
-    ha_mqtt_stop();
-
     ha_mqtt_config_t cfg;
     ha_mqtt_default_config(&cfg);
     settings_load_mqtt(cfg.uri, cfg.username, cfg.password);
 
-    esp_err_t err = ha_mqtt_start(&cfg);
+    /* Returns straight away; the client is rebuilt on the publisher task. This
+     * used to stop and destroy the client inline, blocking the LVGL task -- and
+     * the whole display with it -- until the network timed out. */
+    esp_err_t err = ha_mqtt_apply_config(&cfg);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ha_mqtt_start failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "ha_mqtt_apply_config failed: %s", esp_err_to_name(err));
         lv_label_set_text(hint, "Could not start MQTT client");
         return;
     }
-    ui_nav_show_panel();
+
+    keyboard_hide();
+    waiting_since = lv_tick_get();
+    waiting = true;
+    lv_label_set_text(hint, "Connecting to the broker...");
 }
 
-static void back_cb(lv_event_t *e) { ui_nav_show_panel(); }
+/*
+ * Watch for the outcome instead of claiming success. Saving used to navigate
+ * away the moment the client started, which says nothing about whether the
+ * address or the credentials were right.
+ */
+static void on_tick(void) {
+    if (!waiting || !hint) return;
+
+    switch (ha_mqtt_get_state()) {
+        case HA_MQTT_CONNECTED:
+            waiting = false;
+            ui_nav_show_panel();
+            return;
+        case HA_MQTT_FAILED:
+            waiting = false;
+            lv_label_set_text(hint, "Could not reach the broker. Check the "
+                                    "address and credentials.");
+            return;
+        default:
+            break;
+    }
+
+    if (lv_tick_elaps(waiting_since) > CONNECT_TIMEOUT_MS) {
+        waiting = false;
+        lv_label_set_text(hint, "No answer from the broker yet. It will keep "
+                                "trying; Cancel to leave this screen.");
+    }
+}
+
+static void back_cb(lv_event_t *e) { waiting = false; ui_nav_back(); }
 
 static lv_obj_t *field(lv_obj_t *parent, const char *placeholder, bool password) {
     lv_obj_t *ta = lv_textarea_create(parent);
@@ -165,6 +204,7 @@ static void create(void *arg) {
 }
 
 static void destroy(void) {
+    waiting = false;
     form = NULL;
     ta_uri = NULL;
     ta_user = NULL;
@@ -176,4 +216,5 @@ static void destroy(void) {
 const ui_screen_t screen_mqtt_setup = {
     .create = create,
     .destroy = destroy,
+    .on_tick = on_tick,
 };

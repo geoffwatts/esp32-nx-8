@@ -26,7 +26,19 @@ void ui_nav_post(void (*fn)(void *), void *arg);
 
 void ui_nav_show_boot(void);
 
+/**
+ * @brief Return to whichever screen opened this one.
+ *
+ * Navigation keeps a shallow history, so Settings -> Wi-Fi -> Back lands on
+ * Settings rather than dumping the user on the keypad. Falls back to the panel
+ * when there is nothing to go back to.
+ */
+void ui_nav_back(void);
+
 void ui_nav_show_wifi_list(void);
+
+/** Return to network selection after a failed attempt, discarding history. */
+void ui_nav_restart_wifi_setup(void);
 
 /** @param ssid copied before the current screen is torn down, so it is safe to
  *              pass a pointer into a widget of the screen being left. */

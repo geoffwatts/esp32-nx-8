@@ -46,6 +46,27 @@ typedef struct {
 
 void ha_mqtt_get_stats(ha_mqtt_stats_t *out_stats);
 
+typedef enum {
+    HA_MQTT_IDLE = 0,   /*!< no broker configured yet */
+    HA_MQTT_CONNECTING, /*!< client running, not connected yet */
+    HA_MQTT_CONNECTED,
+    HA_MQTT_FAILED,     /*!< tried and could not reach the broker */
+} ha_mqtt_state_t;
+
+ha_mqtt_state_t ha_mqtt_get_state(void);
+
+/** Short description of the current state, for the UI. */
+const char *ha_mqtt_state_text(ha_mqtt_state_t state);
+
+/**
+ * @brief Adopt a new broker configuration, starting or restarting the client.
+ *
+ * Returns immediately: tearing a client down blocks until its task exits, and
+ * this is called from a button handler that holds the LVGL lock. The work
+ * happens on the publisher task; watch ha_mqtt_get_state() for the outcome.
+ */
+esp_err_t ha_mqtt_apply_config(const ha_mqtt_config_t *config);
+
 esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config);
 
 esp_err_t ha_mqtt_stop(void);

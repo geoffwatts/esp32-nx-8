@@ -43,6 +43,11 @@ static SemaphoreHandle_t s_lock;
 
 static volatile bool s_connected;
 static bool s_initialised; /*!< lock, publisher task and observer are one-time */
+static volatile ha_mqtt_state_t s_state = HA_MQTT_IDLE;
+
+/* Set by ha_mqtt_apply_config(), acted on by the publisher task. */
+static ha_mqtt_config_t s_pending_cfg;
+static volatile bool s_reconfigure;
 static ha_mqtt_stats_t s_stats;
 
 /* Set by the panel observer, drained by the publisher task. */
@@ -347,6 +352,7 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
 
             ESP_LOGI(TAG, "connected to %s", s_cfg.uri);
             s_connected = true;
+            s_state = HA_MQTT_CONNECTED;
             s_stats.connects++;
 
             topic(t, sizeof(t), "status");
@@ -364,12 +370,16 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
         case MQTT_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "disconnected");
             s_connected = false;
+            /* Never connected means the settings are probably wrong; having
+             * been connected means the network dropped and it will retry. */
+            s_state = (s_state == HA_MQTT_CONNECTED) ? HA_MQTT_CONNECTING : HA_MQTT_FAILED;
             break;
         case MQTT_EVENT_DATA:
             handle_command(event);
             break;
         case MQTT_EVENT_ERROR:
             ESP_LOGE(TAG, "mqtt error");
+            if (s_state == HA_MQTT_CONNECTING) s_state = HA_MQTT_FAILED;
             break;
         default:
             break;
@@ -377,6 +387,8 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
 }
 
 /* ------------------------------------------------------- publisher plumbing */
+
+static esp_err_t client_restart(void);
 
 static void on_panel_status(const nx8_panel_status_t *status, void *ctx) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -390,6 +402,14 @@ static void publisher_task(void *arg) {
         /* Wake on a status change, and periodically so a reconnect that raced
          * with a quiet panel still gets its full republish. */
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+
+        if (s_reconfigure) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_cfg = s_pending_cfg;
+            s_reconfigure = false;
+            xSemaphoreGive(s_lock);
+            client_restart();
+        }
 
         if (!s_connected) continue;
 
@@ -426,28 +446,14 @@ void ha_mqtt_default_config(ha_mqtt_config_t *config) {
     snprintf(config->discovery, sizeof(config->discovery), "homeassistant");
 }
 
-esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config) {
-    ESP_RETURN_ON_FALSE(config && config->uri[0], ESP_ERR_INVALID_ARG, TAG, "no broker uri");
-    ESP_RETURN_ON_FALSE(!s_client, ESP_ERR_INVALID_STATE, TAG, "already started");
-
-    s_cfg = *config;
-    if (!s_cfg.prefix[0]) snprintf(s_cfg.prefix, sizeof(s_cfg.prefix), "nx8");
-    if (!s_cfg.discovery[0]) snprintf(s_cfg.discovery, sizeof(s_cfg.discovery), "homeassistant");
-    if (!s_cfg.device_name[0]) snprintf(s_cfg.device_name, sizeof(s_cfg.device_name), "NX-8 Alarm");
-
-    if (!s_initialised) {
-        s_lock = xSemaphoreCreateMutex();
-        ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "no memory");
-
-        if (xTaskCreate(publisher_task, "ha_pub", 5120, NULL, 4, &s_pub_task) != pdPASS) {
-            return ESP_ERR_NO_MEM;
-        }
-        ESP_RETURN_ON_ERROR(nx8_panel_add_observer(on_panel_status, NULL), TAG, "add observer");
-        s_initialised = true;
+/** Tear down any existing client and bring one up from s_cfg. Publisher task only. */
+static esp_err_t client_restart(void) {
+    if (s_client) {
+        esp_mqtt_client_stop(s_client);
+        esp_mqtt_client_destroy(s_client);
+        s_client = NULL;
     }
-
-    nx8_panel_get_status(&s_pending);
-    memset(&s_published, 0, sizeof(s_published));
+    s_connected = false;
     s_have_published = false;
 
     char will_topic[TOPIC_MAX];
@@ -469,20 +475,90 @@ esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config) {
     };
 
     s_client = esp_mqtt_client_init(&mqtt_cfg);
-    ESP_RETURN_ON_FALSE(s_client, ESP_FAIL, TAG, "client init failed");
+    if (!s_client) {
+        s_state = HA_MQTT_FAILED;
+        return ESP_FAIL;
+    }
 
-    ESP_RETURN_ON_ERROR(esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL),
-                        TAG, "register events");
+    esp_err_t err = esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+    if (err == ESP_OK) err = esp_mqtt_client_start(s_client);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not start the client: %s", esp_err_to_name(err));
+        esp_mqtt_client_destroy(s_client);
+        s_client = NULL;
+        s_state = HA_MQTT_FAILED;
+        return err;
+    }
 
-    ESP_RETURN_ON_ERROR(esp_mqtt_client_start(s_client), TAG, "start client");
-
+    s_state = HA_MQTT_CONNECTING;
     ESP_LOGI(TAG, "publishing as %s to %s", s_cfg.node_id, s_cfg.uri);
+    return ESP_OK;
+}
+
+ha_mqtt_state_t ha_mqtt_get_state(void) { return s_state; }
+
+const char *ha_mqtt_state_text(ha_mqtt_state_t state) {
+    switch (state) {
+        case HA_MQTT_CONNECTING: return "connecting";
+        case HA_MQTT_CONNECTED:  return "connected";
+        case HA_MQTT_FAILED:     return "unreachable";
+        default:                 return "not set";
+    }
+}
+
+esp_err_t ha_mqtt_apply_config(const ha_mqtt_config_t *config) {
+    ESP_RETURN_ON_ERROR(ha_mqtt_start(config), TAG, "apply config");
+    return ESP_OK;
+}
+
+esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config) {
+    ESP_RETURN_ON_FALSE(config && config->uri[0], ESP_ERR_INVALID_ARG, TAG, "no broker uri");
+
+    s_cfg = *config;
+    if (!s_cfg.prefix[0]) snprintf(s_cfg.prefix, sizeof(s_cfg.prefix), "nx8");
+    if (!s_cfg.discovery[0]) snprintf(s_cfg.discovery, sizeof(s_cfg.discovery), "homeassistant");
+    if (!s_cfg.device_name[0]) snprintf(s_cfg.device_name, sizeof(s_cfg.device_name), "NX-8 Alarm");
+
+    if (!s_initialised) {
+        s_lock = xSemaphoreCreateMutex();
+        ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "no memory");
+
+        if (xTaskCreate(publisher_task, "ha_pub", 5120, NULL, 4, &s_pub_task) != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
+        ESP_RETURN_ON_ERROR(nx8_panel_add_observer(on_panel_status, NULL), TAG, "add observer");
+        s_initialised = true;
+    }
+
+    nx8_panel_get_status(&s_pending);
+    memset(&s_published, 0, sizeof(s_published));
+
+    /* Hand the blocking part to the publisher task: esp_mqtt_client_stop()
+     * waits for the client task to exit, and callers include button handlers
+     * that hold the LVGL lock. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pending_cfg = s_cfg;
+    s_reconfigure = true;
+    xSemaphoreGive(s_lock);
+
+    s_state = HA_MQTT_CONNECTING;
+    xTaskNotifyGive(s_pub_task);
     return ESP_OK;
 }
 
 esp_err_t ha_mqtt_stop(void) {
     if (!s_client) return ESP_OK;
+
+    /* Say goodbye explicitly. esp_mqtt_client_stop() sends a clean DISCONNECT,
+     * which makes the broker discard our will -- so without this the retained
+     * status stays "online" and Home Assistant shows an available alarm whose
+     * state has quietly stopped moving. */
+    char t[TOPIC_MAX];
+    topic(t, sizeof(t), "status");
+    esp_mqtt_client_publish(s_client, t, "offline", 0, 1, true);
+
     s_connected = false;
+    s_state = HA_MQTT_IDLE;
     esp_mqtt_client_stop(s_client);
     esp_mqtt_client_destroy(s_client);
     s_client = NULL;
