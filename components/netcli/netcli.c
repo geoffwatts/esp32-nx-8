@@ -79,6 +79,7 @@ static void cmd_help(bool authed) {
     out("Diagnostics (no login needed)\r\n");
     out("  status              panel, network and broker state\r\n");
     out("  stats               bus, protocol and MQTT counters\r\n");
+    out("  addresses           every address seen on the bus, with counts\r\n");
     out("  log [n]             recent log output, newest last\r\n");
     out("  events [n]          events kept in flash, survives reboots\r\n");
     out("  trace off|keys|all  log bus traffic; 'keys' filters out the\r\n");
@@ -99,6 +100,33 @@ static void cmd_help(bool authed) {
     if (!authed && !settings_have_console_pass()) {
         out("No console password is set, so configuration is locked. Set one\r\n");
         out("under Settings -> Remote console on the touchscreen.\r\n\r\n");
+    }
+}
+
+/*
+ * Every destination address seen on the bus, with a count.
+ *
+ * Legal slots are 0x00-0x08 (the panel's own broadcast and reply addresses) and
+ * 0xc0-0xf8 in steps of 8 (keypads). Anything else is flagged: it is either a
+ * module type nobody here has identified, or the receiver losing sync, and the
+ * counts tell those apart -- a real device climbs steadily.
+ */
+static void cmd_addresses(void) {
+    static uint32_t census[256];
+    nx8_panel_addr_census(census);
+
+    out("addr   messages  what\r\n");
+    for (int a = 0; a < 256; a++) {
+        if (!census[a]) continue;
+
+        const char *what;
+        if (a <= 0x07)                              what = "panel status broadcast";
+        else if (a == 0x08)                         what = "panel (as destination)";
+        else if (a >= 0xc0 && ((a - 0xc0) % 8) == 0) what = "keypad slot";
+        else                                        what = "NOT A LEGAL ADDRESS";
+
+        out("0x%02x  %9" PRIu32 "  %s%s\r\n", a, census[a], what,
+            (a == nx8_panel_keypad_addr()) ? "  <- us" : "");
     }
 }
 
@@ -243,6 +271,8 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             nx8_panel_set_trace(mode);
             out("trace: %s\r\n", nx8_trace_mode_name(mode));
         }
+    } else if (!strcmp(cmd, "addresses")) {
+        cmd_addresses();
     } else if (!strcmp(cmd, "time")) {
         char now[48];
         timesync_now_string(now, sizeof(now));

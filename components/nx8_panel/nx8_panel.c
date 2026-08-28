@@ -88,6 +88,9 @@ static volatile int s_currentstate = NX8_TGT_OFF;
 static volatile int s_new_target = NX8_TGT_OFF;
 static volatile int s_acked_target = NX8_ACK_STABLE;
 static volatile int s_target = NX8_TGT_OFF;
+/* Whether the panel's last status was mid-transition. The send task needs it:
+ * s_target goes stale for the whole of an exit or entry delay. */
+static volatile bool s_stable = true;
 static volatile bool s_r2arm;
 static bool s_first_status = true;
 
@@ -248,6 +251,13 @@ static int s_hdr_len = 2;
 static uint16_t s_pushback;
 static bool s_have_pushback;
 
+/* Message starts seen per destination address; diagnostics only. */
+static uint32_t s_addr_census[256];
+
+void nx8_panel_addr_census(uint32_t out[256]) {
+    memcpy(out, (const void *)s_addr_census, sizeof(s_addr_census));
+}
+
 /* Tick at which each zone stops being reported as open. */
 static TickType_t s_zone_deadline[NX8_MAX_ZONES];
 
@@ -331,6 +341,7 @@ static void parse_partition(void) {
     /* The acceptance beep and the "valid PIN accepted" flag both mean the panel
      * is mid-transition, so its armed bit cannot be trusted this instant. */
     const bool stable = (f5 & 0x90) == 0;
+    s_stable = stable;
 
     s_r2arm = (f5 & 0x04) != 0;
     s_currentstate = armed ? (stay ? NX8_TGT_STAY : NX8_TGT_AWAY) : NX8_TGT_OFF;
@@ -750,6 +761,7 @@ static void nx8_receive_task(void *arg) {
         xSemaphoreTake(s_send_ok, 0);
 
         s_msg[0] = (uint8_t)(sym & 0xff);
+        s_addr_census[s_msg[0]]++;
         if (!next_symbol(&sym, pdMS_TO_TICKS(500))) continue;
         if (sym & 0x100) {
             s_pushback = sym;
@@ -844,6 +856,7 @@ static void nx8_send_task(void *arg) {
             .target = s_target,
             .want = want,
             .acked = s_acked_target,
+            .stable = s_stable,
             .ready_to_arm = s_r2arm,
             .code_set = s_code_set,
             .attempts = s_attempts,

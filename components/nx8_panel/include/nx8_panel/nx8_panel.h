@@ -197,6 +197,20 @@ void nx8_panel_set_trace_secrets(bool show);
 
 bool nx8_panel_trace_secrets(void);
 
+/**
+ * Copy the per-destination-address message census.
+ *
+ * A count of every message start seen, indexed by destination address. Answers
+ * two questions nothing else does: which keypad addresses are actually live on
+ * this bus (useful before enrolling), and whether traffic seen at an address
+ * that is not a legal keypad slot is a real device or a framing artefact. A
+ * real device accumulates steadily; mis-framing arrives in bursts next to a
+ * resync.
+ *
+ * @param out  Array of 256 counters, filled in by the call.
+ */
+void nx8_panel_addr_census(uint32_t out[256]);
+
 /** Counters for the diagnostics screen. */
 typedef struct {
     uint32_t messages;          /*!< complete messages parsed */

@@ -11,6 +11,7 @@ static nx8_send_ctx_t base_ctx(void) {
         .target = NX8_TGT_OFF,
         .want = NX8_TGT_OFF,
         .acked = NX8_ACK_STABLE,
+        .stable = true,
         .ready_to_arm = true,
         .code_set = true,
         .attempts = 0,
@@ -182,4 +183,95 @@ void test_does_not_switch_between_armed_modes(void) {
     ctx.ready_to_arm = false; /* an armed panel does not report ready */
 
     TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+}
+
+/* ------------------------------------------------- mid-transition requests */
+
+/*
+ * The panel is in its exit delay and the user changes their mind.
+ *
+ * `target` is only refreshed on a stable status, so for the whole of the delay
+ * it still reads OFF -- the state from before the arming began. Matching `want`
+ * against it made this request look like a no-op: nx8_panel_disarm() returned
+ * ESP_OK, the screen and Home Assistant both showed "disarmed", nothing went
+ * out on the wire, and the panel finished arming. The next door to open sets
+ * off the siren.
+ */
+void test_disarm_during_exit_delay_is_actually_sent(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = false;             /* mid-transition */
+    ctx.current = NX8_TGT_AWAY;     /* armed bit already set during the delay */
+    ctx.target = NX8_TGT_OFF;       /* stale: last stable status was disarmed */
+    ctx.want = NX8_TGT_OFF;
+    ctx.acked = NX8_ACK_STABLE;
+
+    TEST_ASSERT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+}
+
+/* The same shape during an entry delay: someone comes home and disarms from
+ * their phone before reaching the keypad. */
+void test_disarm_during_entry_delay_is_actually_sent(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = false;
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_OFF;
+    ctx.want = NX8_TGT_OFF;
+
+    TEST_ASSERT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+}
+
+/* A stable panel that is already where it was asked to be still short-circuits;
+ * the fix must not turn every settled state into a retransmission. */
+void test_stable_panel_matching_the_target_still_does_nothing(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = true;
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_AWAY;
+    ctx.want = NX8_TGT_AWAY;
+
+    TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+}
+
+/*
+ * The safety property, restated for the mid-transition path specifically.
+ * Relaxing the `target` shortcut must not open a route to disarming a panel
+ * that is already disarmed, because that message arms it.
+ */
+void test_mid_transition_never_disarms_a_disarmed_panel(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = false;
+    ctx.current = NX8_TGT_OFF;
+    ctx.want = NX8_TGT_OFF;
+    ctx.target = NX8_TGT_AWAY;
+    ctx.acked = NX8_ACK_SENT;
+
+    TEST_ASSERT_NOT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+}
+
+/*
+ * Somebody disarmed at a physical keypad. We must not undo it, and that guard
+ * has to survive mid-transition, which is precisely when it applies.
+ */
+void test_mid_transition_does_not_undo_a_keypad_action(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = false;
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_OFF;
+    ctx.want = NX8_TGT_OFF;
+    ctx.acked = NX8_TGT_OFF; /* already acknowledged this very target */
+
+    TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+}
+
+/* Retry limits still apply mid-transition -- this message carries the code. */
+void test_mid_transition_still_respects_the_retry_limit(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stable = false;
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_OFF;
+    ctx.want = NX8_TGT_OFF;
+    ctx.attempts = 4;
+    ctx.max_attempts = 4;
+
+    TEST_ASSERT_EQUAL(NX8_SEND_GIVE_UP, nx8_decide_send(&ctx));
 }

@@ -50,9 +50,23 @@ uint64_t nx8_zone_bitmap(const uint8_t *msg, int zone_count) {
 }
 
 nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx) {
-    /* Nothing outstanding: the request matches what the panel last told us, or
-     * it has already been acknowledged. */
-    if (ctx->want == ctx->target || ctx->want == ctx->acked) return NX8_SEND_NOTHING;
+    /*
+     * Nothing outstanding: the request already matches what the panel last told
+     * us, or it has already been acknowledged.
+     *
+     * `target` only means anything while the panel is stable. It is not updated
+     * mid-transition, so throughout an exit or entry delay it still holds the
+     * state from before the transition began. Trusting it there silently
+     * dropped exactly the request a user is most likely to make in a hurry:
+     * hitting disarm during the exit delay to call off an arming. The API
+     * returned success and the UI and Home Assistant both showed the disarm,
+     * while nothing was ever transmitted and the panel armed anyway.
+     */
+    if (ctx->stable && ctx->want == ctx->target) return NX8_SEND_NOTHING;
+
+    /* This one holds mid-transition too: it is what stops us undoing an arm or
+     * disarm somebody just made at a physical keypad. */
+    if (ctx->want == ctx->acked) return NX8_SEND_NOTHING;
 
     /* Already in the requested mode. Stop asking, or a target abandoned after
      * its retries gets picked up again while the panel is mid-transition. */

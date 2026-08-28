@@ -90,6 +90,13 @@ void test_long_form_code_bytes_are_hidden_but_the_function_is_not(void);
 void test_short_form_code_bytes_shift_with_the_header(void);
 void test_no_code_byte_is_ever_left_visible(void);
 
+void test_disarm_during_exit_delay_is_actually_sent(void);
+void test_disarm_during_entry_delay_is_actually_sent(void);
+void test_stable_panel_matching_the_target_still_does_nothing(void);
+void test_mid_transition_never_disarms_a_disarmed_panel(void);
+void test_mid_transition_does_not_undo_a_keypad_action(void);
+void test_mid_transition_still_respects_the_retry_limit(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -164,6 +171,13 @@ int main(void) {
     RUN_TEST(test_long_form_code_bytes_are_hidden_but_the_function_is_not);
     RUN_TEST(test_short_form_code_bytes_shift_with_the_header);
     RUN_TEST(test_no_code_byte_is_ever_left_visible);
+
+    RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
+    RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);
+    RUN_TEST(test_stable_panel_matching_the_target_still_does_nothing);
+    RUN_TEST(test_mid_transition_never_disarms_a_disarmed_panel);
+    RUN_TEST(test_mid_transition_does_not_undo_a_keypad_action);
+    RUN_TEST(test_mid_transition_still_respects_the_retry_limit);
 
     return UNITY_END();
 }

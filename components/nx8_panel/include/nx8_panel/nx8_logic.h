@@ -91,6 +91,7 @@ typedef struct {
     int target;  /*!< last stable state we published */
     int want;    /*!< what was requested */
     int acked;   /*!< NX8_ACK_* or an acknowledged target */
+    bool stable; /*!< false while the panel is mid-transition */
     bool ready_to_arm;
     bool code_set;
     int attempts;
