@@ -139,6 +139,26 @@ void settings_clear_console_pass(void) {
     commit();
 }
 
+bool settings_load_keypad_addr(uint8_t *addr) {
+    if (!s_ready || !addr) return false;
+    return nvs_get_u8(nvs, "keypad_addr", addr) == ESP_OK;
+}
+
+bool settings_save_keypad_addr(uint8_t addr) {
+    if (!s_ready) return false;
+    if (nvs_set_u8(nvs, "keypad_addr", addr) != ESP_OK) {
+        ESP_LOGE(TAG, "could not store the keypad address");
+        return false;
+    }
+    return commit();
+}
+
+void settings_clear_keypad_addr(void) {
+    if (!s_ready) return;
+    nvs_erase_key(nvs, "keypad_addr");
+    commit();
+}
+
 bool settings_load_tz(char *tz) { return load_str("tz", tz, SETTINGS_TZ_LEN); }
 
 bool settings_save_tz(const char *tz) {

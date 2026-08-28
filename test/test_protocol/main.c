@@ -61,6 +61,20 @@ void test_zone_bitmap_first_byte(void);
 void test_zone_bitmap_respects_the_zone_count(void);
 void test_ha_state_names_are_the_ones_home_assistant_expects(void);
 
+/* test_survey.c */
+void test_address_indexing(void);
+void test_untouched_bus_is_all_free(void);
+void test_answering_keypad_is_taken(void);
+void test_silent_keypad_is_orphaned_not_free(void);
+void test_one_poll_is_not_enough_to_claim_occupancy(void);
+void test_picks_the_first_gap(void);
+void test_keeps_an_address_that_is_still_ours(void);
+void test_reclaims_our_own_orphaned_address(void);
+void test_does_not_steal_someone_elses_orphaned_address(void);
+void test_moves_when_our_address_was_taken_over(void);
+void test_reports_no_address_when_the_bus_is_full(void);
+void test_reply_credits_only_the_most_recent_poll(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -107,6 +121,19 @@ int main(void) {
     RUN_TEST(test_zone_bitmap_first_byte);
     RUN_TEST(test_zone_bitmap_respects_the_zone_count);
     RUN_TEST(test_ha_state_names_are_the_ones_home_assistant_expects);
+
+    RUN_TEST(test_address_indexing);
+    RUN_TEST(test_untouched_bus_is_all_free);
+    RUN_TEST(test_answering_keypad_is_taken);
+    RUN_TEST(test_silent_keypad_is_orphaned_not_free);
+    RUN_TEST(test_one_poll_is_not_enough_to_claim_occupancy);
+    RUN_TEST(test_picks_the_first_gap);
+    RUN_TEST(test_keeps_an_address_that_is_still_ours);
+    RUN_TEST(test_reclaims_our_own_orphaned_address);
+    RUN_TEST(test_does_not_steal_someone_elses_orphaned_address);
+    RUN_TEST(test_moves_when_our_address_was_taken_over);
+    RUN_TEST(test_reports_no_address_when_the_bus_is_full);
+    RUN_TEST(test_reply_credits_only_the_most_recent_poll);
 
     return UNITY_END();
 }

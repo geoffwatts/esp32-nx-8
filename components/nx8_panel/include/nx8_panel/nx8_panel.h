@@ -85,6 +85,12 @@ void nx8_panel_get_status(nx8_panel_status_t *out_status);
 
 uint8_t nx8_panel_zone_count(void);
 
+/** Address this device answers to on the bus. */
+uint8_t nx8_panel_keypad_addr(void);
+
+/** True while listening silently to work out a free address. */
+bool nx8_panel_surveying(void);
+
 /**
  * @brief Store the user code used for disarming.
  *

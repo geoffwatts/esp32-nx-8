@@ -103,6 +103,11 @@ to wire it in and watch first.
    symbols. The first prints as three hex digits because its ninth bit marks the
    start of a message; its low byte is the destination address.
 
+   The device does this survey itself on a fresh install, so step 2 is only
+   needed if you want to check its reasoning. It listens silently for 60 s,
+   works out which addresses are in use, picks a free one, and stores it. The
+   console's `status` shows the chosen address.
+
 2. **Note which addresses the panel polls.** Above, `c0` and `c8` are taken, so
    the next free slot is `d0`. Addresses go up in steps of 8. Set
    `NX8_KEYPAD_ADDR` in `hardware.h` to a free one — the default is `0xd8`.
@@ -116,6 +121,34 @@ to wire it in and watch first.
 4. **Check that acknowledgement time.** It is the number that decides whether
    enrolment holds — see "Receive latency" below. If the Service LED lights or
    the keypads sound, that is the panel deciding this keypad is missing.
+
+### How the address is chosen
+
+Three states are distinguishable from the traffic alone:
+
+| Seen on the bus | Meaning |
+|---|---|
+| polled, and something answers | a live keypad — **taken** |
+| polled, never answered | enrolled but missing — **orphaned** |
+| never polled | **free** |
+
+A single poll never counts as occupancy, because during enrolment the panel
+probes every address in turn and that would make the whole bus look full.
+
+An orphaned address matching our own is reclaimed: after a settings wipe that
+is us, and drifting elsewhere would leave a phantom keypad in permanent trouble.
+Somebody else's orphaned address is left alone — claiming it would answer the
+panel's supervision and hide a real fault.
+
+The address is stored in NVS, so a rebuild cannot silently move it. If the
+panel stops polling us for ten minutes *while still polling other keypads*, the
+device re-surveys; a silent bus is treated as the panel being off, which must
+never cause a move. At most one automatic re-survey per hour.
+
+**The device cannot enrol itself.** Enrolment is a panel-side action: the
+program-mode exit makes the panel probe every address and record who answers.
+The device can only be sitting at its chosen address, answering, when you do
+that — so let the survey finish before you enrol.
 
 If the device is later unplugged, the panel reports "expander troubled" and may
 sound the keypads. Program location 39, option 8 disables that sounder; the

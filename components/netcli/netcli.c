@@ -20,6 +20,7 @@
 #include "ha_mqtt/ha_mqtt.h"
 #include "nx8_bus/nx8_bus.h"
 #include "nx8_panel/nx8_panel.h"
+#include "nx8_panel/nx8_survey.h"
 #include "ota/ota.h"
 #include "storage/settings.h"
 #include "timesync/timesync.h"
@@ -109,6 +110,8 @@ static void cmd_status(void) {
     out("zones     open 0x%llx  bypassed 0x%llx\r\n",
         (unsigned long long)st.zones_open, (unsigned long long)st.zones_bypassed);
     out("bus       %s\r\n", st.bus_ok ? "active" : "SILENT");
+    out("address   0x%02x%s\r\n", nx8_panel_keypad_addr(),
+        nx8_panel_surveying() ? "  (surveying, not answering yet)" : "");
     out("code      %s\r\n", st.code_set ? "stored" : "not set");
     out("wifi      %s %s\r\n", wifi_is_connected() ? wifi_get_ssid() : "(offline)",
         wifi_get_ip(ip, sizeof(ip)) ? ip : "");

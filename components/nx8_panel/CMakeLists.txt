@@ -2,11 +2,13 @@ idf_component_register(
         SRCS
           "nx8_panel.c"
           "nx8_logic.c"
+          "nx8_survey.c"
         INCLUDE_DIRS
           "include"
         REQUIRES
           nx8_bus
           evlog
+          storage
           esp_timer
           esp_system
 )

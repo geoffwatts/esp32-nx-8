@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stddef.h>
 
 /*
@@ -11,6 +12,7 @@
  *   alarm_code          NetworX user code used to disarm
  *   cli_pass            password gating the network console's settings commands
  *   tz                  POSIX timezone string for the wall clock
+ *   keypad_addr         address this device answers to on the keypad bus
  *
  * The alarm code is stored in plain NVS. Anyone who can read the flash can
  * read it, so give this device its own low-privilege user code on the panel
@@ -87,3 +89,16 @@ void settings_clear_console_pass(void);
 /** POSIX timezone string, e.g. "EST5EDT,M3.2.0,M11.1.0". */
 bool settings_load_tz(char *tz);
 bool settings_save_tz(const char *tz);
+
+/**
+ * Keypad bus address.
+ *
+ * Persisted rather than compiled in: the panel supervises whatever address it
+ * enrolled, so a rebuild that changed the default would make the keypad appear
+ * to vanish and light the Service LED.
+ *
+ * @return false if none has been chosen yet.
+ */
+bool settings_load_keypad_addr(uint8_t *addr);
+bool settings_save_keypad_addr(uint8_t addr);
+void settings_clear_keypad_addr(void);

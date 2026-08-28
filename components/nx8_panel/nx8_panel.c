@@ -1,5 +1,7 @@
 #include "nx8_panel/nx8_panel.h"
 #include "nx8_panel/nx8_logic.h"
+#include "nx8_panel/nx8_survey.h"
+#include "storage/settings.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -44,6 +46,23 @@ static const char *TAG = "nx8_panel";
  * wrong. Recovery attempts are spaced out so an unplugged bus does not spin. */
 #define NX8_BUS_SILENCE_US (10 * 1000 * 1000)
 #define NX8_BUS_RESTART_US (30 * 1000 * 1000)
+
+/* Long enough to see every enrolled keypad polled several times: the panel
+ * comes round to each one every second or two. */
+#define NX8_SURVEY_MS 60000
+
+/*
+ * When to suspect we have been de-enrolled.
+ *
+ * Polls arrive every second or two, so ten minutes is hundreds of misses. The
+ * bus must also be alive and the panel must be polling somebody else -- a
+ * silent bus means the panel is off or unplugged, and moving address in
+ * response to that would be exactly wrong.
+ */
+#define NX8_UNPOLLED_US (600 * 1000 * 1000LL)
+
+/* Never churn: at most one automatic re-survey per hour. */
+#define NX8_RESURVEY_GAP_US (3600 * 1000 * 1000LL)
 
 typedef struct {
     nx8_panel_observer_t cb;
@@ -194,6 +213,23 @@ static TickType_t s_zone_deadline[NX8_MAX_ZONES];
  * lock, which a full-screen redraw holds for tens of milliseconds, and a
  * receive task stalled that long stops answering the panel's supervision polls.
  */
+/* Address survey state. While surveying we answer nothing, so what the panel
+ * sees on the bus is exactly what it would see without us. */
+static nx8_survey_t s_survey;
+static bool s_surveying;
+static int64_t s_survey_end_us;
+static int64_t s_last_polled_us;  /*!< when the panel last polled *us* */
+static int64_t s_last_survey_us;
+static bool s_addr_committed;
+
+static void survey_tick(void);
+
+/** Point every outgoing message at @p addr. */
+static void set_keypad_addr(uint8_t addr) {
+    s_cfg.keypad_addr = addr;
+    s_cmd_stay[2] = s_cmd_away[2] = s_cmd_off[2] = addr;
+}
+
 static void publish(void) {
     if (s_notify_task) xTaskNotifyGive(s_notify_task);
 }
@@ -534,6 +570,84 @@ static void mark_bus(bool ok) {
     publish();
 }
 
+/** Commit the surveyed address and start answering to it. */
+static void survey_finish(void) {
+    uint8_t preferred = s_addr_committed ? s_cfg.keypad_addr : 0;
+    uint8_t chosen = nx8_survey_choose(&s_survey, preferred);
+
+    s_surveying = false;
+    s_last_survey_us = esp_timer_get_time();
+
+    if (!chosen) {
+        ESP_LOGE(TAG, "every keypad address is in use; staying at 0x%02x", s_cfg.keypad_addr);
+        evlog_add(EVLOG_ERROR, "no free keypad address");
+        return;
+    }
+
+    for (int i = 0; i < NX8_ADDR_COUNT; i++) {
+        uint8_t addr = nx8_addr_from_index(i);
+        const char *state = "free";
+        switch (nx8_survey_state(&s_survey, addr)) {
+            case NX8_ADDR_TAKEN:    state = "in use"; break;
+            case NX8_ADDR_ORPHANED: state = "enrolled but silent"; break;
+            default: break;
+        }
+        ESP_LOGI(TAG, "  0x%02x %-20s (%u polls, %u answers)", addr, state,
+                 s_survey.polls[i], s_survey.answers[i]);
+    }
+
+    if (chosen != s_cfg.keypad_addr || !s_addr_committed) {
+        ESP_LOGW(TAG, "keypad address 0x%02x -> 0x%02x", s_cfg.keypad_addr, chosen);
+        evlog_add(EVLOG_BUS, "keypad address 0x%02x", chosen);
+        set_keypad_addr(chosen);
+        settings_save_keypad_addr(chosen);
+    } else {
+        ESP_LOGI(TAG, "keeping keypad address 0x%02x", chosen);
+    }
+    s_addr_committed = true;
+}
+
+static void survey_start(const char *why) {
+    ESP_LOGW(TAG, "surveying the bus for a free keypad address (%s)", why);
+    evlog_add(EVLOG_BUS, "address survey: %s", why);
+    nx8_survey_reset(&s_survey);
+    s_surveying = true;
+    s_survey_end_us = esp_timer_get_time() + (int64_t)NX8_SURVEY_MS * 1000;
+}
+
+static void survey_tick(void) {
+    int64_t now = esp_timer_get_time();
+
+    if (s_surveying) {
+        if (now >= s_survey_end_us) survey_finish();
+        return;
+    }
+    if (!s_addr_committed) return;
+
+    /*
+     * Only suspect de-enrolment when the panel is demonstrably still
+     * supervising somebody. A quiet bus means the panel is off, and changing
+     * address because of that would move a working keypad for no reason.
+     */
+    bool bus_alive;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bus_alive = s_status.bus_ok;
+    xSemaphoreGive(s_mutex);
+    if (!bus_alive) return;
+
+    bool others_polled = false;
+    for (int i = 0; i < NX8_ADDR_COUNT; i++) {
+        if (nx8_addr_from_index(i) == s_cfg.keypad_addr) continue;
+        if (s_survey.polls[i]) others_polled = true;
+    }
+    if (!others_polled) return;
+
+    if (s_last_polled_us && now - s_last_polled_us < NX8_UNPOLLED_US) return;
+    if (s_last_survey_us && now - s_last_survey_us < NX8_RESURVEY_GAP_US) return;
+
+    survey_start("panel stopped polling us");
+}
+
 static void nx8_receive_task(void *arg) {
     int64_t last_message_us = esp_timer_get_time();
     int64_t last_restart_us = last_message_us;
@@ -550,6 +664,7 @@ static void nx8_receive_task(void *arg) {
          * even when the panel goes quiet. */
         if (!next_symbol(&sym, pdMS_TO_TICKS(250))) {
             expire_zones();
+            survey_tick();
             if (esp_timer_get_time() - last_message_us > NX8_BUS_SILENCE_US) {
                 mark_bus(false);
 
@@ -585,9 +700,29 @@ static void nx8_receive_task(void *arg) {
         last_restart_us = last_message_us;
         mark_bus(true);
 
+        /* Feed the survey before dispatch: a poll to a keypad followed by a
+         * reply to the panel is what distinguishes a live address from an
+         * enrolled-but-missing one. */
+        if (s_msg[0] > 0x07 && s_msg[1] == 0x10) {
+            nx8_survey_saw_poll(&s_survey, s_msg[0]);
+            if (s_msg[0] == s_cfg.keypad_addr) {
+                s_last_polled_us = esp_timer_get_time();
+                if (s_surveying && s_addr_committed) {
+                    /* Still enrolled after all; keep what we have. */
+                    ESP_LOGI(TAG, "polled during survey; keeping address 0x%02x",
+                             s_cfg.keypad_addr);
+                    s_surveying = false;
+                }
+            }
+        } else if (s_msg[0] == NX8_PANEL_ADDR && s_msg[1] == 0x44) {
+            nx8_survey_saw_reply(&s_survey);
+        } else {
+            nx8_survey_saw_other(&s_survey);
+        }
+
         if (s_msg[0] <= 0x07) {
             handle_status_message();
-        } else if (s_msg[0] == s_cfg.keypad_addr) {
+        } else if (s_msg[0] == s_cfg.keypad_addr && !s_surveying) {
             handle_message_for_us();
         } else {
             /* Traffic for another keypad. We cannot decode its length, so the
@@ -824,6 +959,10 @@ void nx8_panel_get_status(nx8_panel_status_t *out_status) {
 
 uint8_t nx8_panel_zone_count(void) { return s_cfg.zone_count; }
 
+uint8_t nx8_panel_keypad_addr(void) { return s_cfg.keypad_addr; }
+
+bool nx8_panel_surveying(void) { return s_surveying; }
+
 esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     ESP_RETURN_ON_FALSE(config, ESP_ERR_INVALID_ARG, TAG, "no config");
     ESP_RETURN_ON_FALSE(!s_ready, ESP_ERR_INVALID_STATE, TAG, "already initialised");
@@ -832,7 +971,16 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
 
     s_cfg = *config;
 
-    s_cmd_stay[2] = s_cmd_away[2] = s_cmd_off[2] = s_cfg.keypad_addr;
+    /* A stored address wins over the compile-time default: the panel supervises
+     * whatever it enrolled, so a rebuild must not silently move us. */
+    uint8_t stored = 0;
+    if (settings_load_keypad_addr(&stored) && nx8_addr_index(stored) >= 0) {
+        s_cfg.keypad_addr = stored;
+        s_addr_committed = true;
+        ESP_LOGI(TAG, "keypad address 0x%02x (stored)", stored);
+    }
+    set_keypad_addr(s_cfg.keypad_addr);
+    nx8_survey_reset(&s_survey);
 
     s_mutex = xSemaphoreCreateMutex();
     s_cmd_mutex = xSemaphoreCreateMutex();
