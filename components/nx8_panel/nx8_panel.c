@@ -116,7 +116,19 @@ static uint8_t s_ack_pin[2] = {NX8_PANEL_ADDR, 0x40};
  * window is a single binary semaphore -- a second consumer would race the
  * arm/disarm path for it.
  */
-static uint8_t s_prog_tx[3 + NX8_PROG_WINDOW + 2];
+/*
+ * Address, type and source, then the longest body we send: a write, which is
+ * flags, location, descriptor and the eight-byte window.
+ *
+ * Sized by arithmetic rather than by eye, because getting it wrong by one byte
+ * did not fail loudly. The overflow landed on the semaphore handle declared
+ * next to it and the write was simply never transmitted -- which read, from the
+ * outside, exactly like the panel refusing writes from an unenrolled device.
+ */
+#define NX8_PROG_HDR  3
+#define NX8_PROG_BODY (3 + NX8_PROG_WINDOW)
+static uint8_t s_prog_tx[NX8_PROG_HDR + NX8_PROG_BODY];
+_Static_assert(sizeof(s_prog_tx) >= NX8_PROG_HDR + NX8_PROG_BODY, "prog tx buffer too small");
 static size_t s_prog_tx_len;
 static SemaphoreHandle_t s_prog_done;
 static nx8_prog_location_t s_prog_reply;
@@ -191,6 +203,33 @@ const char *nx8_trace_mode_name(nx8_trace_mode_t mode) {
         case NX8_TRACE_ALL:     return "everything";
         default:                return "off";
     }
+}
+
+/**
+ * Trace a message we are about to transmit.
+ *
+ * The receive path never sees these: reception is reset around a transmission
+ * so we do not decode our own echo. That left our own frames as the one thing
+ * a bus trace could not show, which is unhelpful precisely when what we send is
+ * the thing under suspicion.
+ */
+static void trace_tx(const uint8_t *msg, size_t len) {
+    if (!s_trace) return;
+
+    char line[96];
+    size_t at = 0;
+    int hdr = len > 1 ? nx8_header_len(msg[1]) : 2;
+    int from = 0, to = 0;
+    if (len > 1 && !s_trace_show_secrets) nx8_trace_hide_range(msg[1], &from, &to);
+
+    for (size_t i = 0; i < len && at < sizeof(line) - 4; i++) {
+        bool hide = ((int)i >= from && (int)i < to);
+        int n = snprintf(line + at, sizeof(line) - at, i ? " %s" : "%s", hide ? ".." : "");
+        if (!hide) n = snprintf(line + at, sizeof(line) - at, i ? " %02x" : "%02x", msg[i]);
+        if (n > 0) at += (size_t)n;
+    }
+    (void)hdr;
+    ESP_LOGI(TAG, "      TX -> %s", line);
 }
 
 /** Is this message worth printing under the current filter? */
@@ -952,6 +991,7 @@ static void nx8_send_task(void *arg) {
         xSemaphoreGive(s_cmd_mutex);
 
         if (prog_len) {
+            trace_tx(prog, prog_len);
             esp_err_t perr = nx8_bus_send(prog, prog_len);
             if (perr != ESP_OK) {
                 ESP_LOGW(TAG, "programming request not sent: %s", esp_err_to_name(perr));
@@ -1242,7 +1282,8 @@ void nx8_panel_get_diag(nx8_panel_diag_t *out_diag) {
 
 /** Queue one programming message and wait for the panel's reply. */
 static esp_err_t prog_exchange(const uint8_t *body, size_t len, bool expect_reply) {
-    if (len > sizeof(s_prog_tx)) return ESP_ERR_INVALID_SIZE;
+    /* The whole frame, not just the body: the header goes in front of it. */
+    if (len + NX8_PROG_HDR > sizeof(s_prog_tx)) return ESP_ERR_INVALID_SIZE;
 
     xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
     s_prog_tx[0] = NX8_PANEL_ADDR;
