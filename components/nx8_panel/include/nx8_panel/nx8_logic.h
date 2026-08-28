@@ -142,6 +142,24 @@ static inline uint8_t nx8_base_type(uint8_t type) { return (uint8_t)(type & 0x7f
  */
 void nx8_trace_hide_range(uint8_t type, int *from, int *to);
 
+/**
+ * Is this programming location too dangerous to write?
+ *
+ * Locations 42 and 43 hold the go-to-program code and its authorisation. They
+ * are not secret -- anything on the bus can read location 42 without a
+ * credential -- but they are the only way into keypad programming, and there is
+ * no keypad-side recovery from losing them: the factory-default procedure
+ * requires already being in programming mode, and neither manual documents a
+ * jumper or a power-up reset.
+ *
+ * Enforced here rather than in whichever console command happens to be in
+ * front of the user, because it was enforced in two of them and forgotten in
+ * the third -- the named one, which is the one anybody would actually reach for.
+ */
+static inline bool nx8_prog_location_locked(uint8_t location) {
+    return location == 42 || location == 43;
+}
+
 /* ------------------------------------------------- installer programming */
 
 /** Data bytes a location reply carries. The panel always sends eight. */

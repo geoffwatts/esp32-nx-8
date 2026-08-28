@@ -135,3 +135,28 @@ void test_an_unedited_round_trip_is_byte_identical(void) {
     TEST_ASSERT_EQUAL_HEX8(0x04, out[2]);        /* same type and size */
     TEST_ASSERT_EQUAL_HEX8_ARRAY(&LOC23[3], &out[3], NX8_PROG_WINDOW);
 }
+
+/* ------------------------------------------------- the locked locations */
+
+/*
+ * Locations 42 and 43 are the go-to-program code and its authorisation. Not
+ * secret -- anything on the bus reads location 42 without a credential -- but
+ * the only way into keypad programming, with no recovery from the keypad if
+ * they are lost.
+ *
+ * This was enforced in `prog set` and `prog bit` and missed in `config set`,
+ * which is the command anyone would actually use, and the gap survived two
+ * confident claims that the locations were refused. The rule lives in one
+ * place now and this test is what keeps it there.
+ */
+void test_the_program_code_locations_are_locked(void) {
+    TEST_ASSERT_TRUE(nx8_prog_location_locked(42));
+    TEST_ASSERT_TRUE(nx8_prog_location_locked(43));
+}
+
+void test_ordinary_locations_are_not_locked(void) {
+    const uint8_t open[] = {0, 23, 24, 25, 38, 39, 40, 41, 44, 110, 111, 206};
+    for (unsigned i = 0; i < sizeof(open) / sizeof(open[0]); i++) {
+        TEST_ASSERT_FALSE(nx8_prog_location_locked(open[i]));
+    }
+}

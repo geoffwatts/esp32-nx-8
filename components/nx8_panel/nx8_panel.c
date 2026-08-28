@@ -1343,6 +1343,12 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
     nx8_prog_location_t loc;
     uint8_t body[3 + NX8_PROG_WINDOW];
 
+    /* One gate, below every console command rather than beside some of them. */
+    if (nx8_prog_location_locked(location)) {
+        ESP_LOGW(TAG, "refusing to write location %u", location);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+
     /* Read immediately before writing: the window carries the neighbouring
      * locations and a stale copy would put stale bytes back into them. */
     ESP_RETURN_ON_ERROR(nx8_prog_read(module, location, &loc), TAG, "read before write");

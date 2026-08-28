@@ -22,6 +22,7 @@
 #include "nx8_panel/nx8_panel.h"
 #include "nx8_panel/nx8_survey.h"
 #include "ota/ota.h"
+#include "nx8_panel/nx8_logic.h"
 #include "nx8_panel/nx8_prog_table.h"
 #include "storage/settings.h"
 #include "timesync/timesync.h"
@@ -348,6 +349,12 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                     argc > 2 ? argv[2] : "");
             } else if (!strcmp(argv[1], "set") && !*prog) {
                 out("writes are locked -- 'unlock' first\r\n");
+            } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(set->location)) {
+                out("'%s' lives in location %u, which holds the go-to-program\r\n"
+                    "code or its authorisation. Losing those locks you out of\r\n"
+                    "keypad programming with no recovery from the keypad, so this\r\n"
+                    "device will not write them. Change it at the panel.\r\n",
+                    set->name, set->location);
             } else if (nx8_prog_read(0, set->location, &loc) != ESP_OK) {
                 out("could not read location %u\r\n", set->location);
             } else if (set->segment < 1 || set->segment > loc.segments) {

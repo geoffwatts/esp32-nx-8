@@ -140,6 +140,9 @@ void test_zone_type_bits_apply_across_the_whole_range(void);
 void test_pattern_described_ranges_are_present(void);
 void test_multi_column_bit_tables_are_read(void);
 
+void test_the_program_code_locations_are_locked(void);
+void test_ordinary_locations_are_not_locked(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -227,6 +230,8 @@ int main(void) {
     RUN_TEST(test_refuses_to_edit_the_neighbours);
     RUN_TEST(test_segment_bounds_follow_the_location);
     RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
+    RUN_TEST(test_the_program_code_locations_are_locked);
+    RUN_TEST(test_ordinary_locations_are_not_locked);
 
     RUN_TEST(test_table_matches_what_the_panel_reported);
     RUN_TEST(test_known_nx6v2_locations);
