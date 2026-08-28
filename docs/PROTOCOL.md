@@ -167,7 +167,23 @@ the network.
 | `08 40 00` | PIN echo acknowledgement | from upstream |
 | `08 96 08 02 00 01 …` | Unknown; a real keypad emits one every ~1.45 s | observed, unexplained |
 
-### Commands — from upstream, not independently verified
+### Commands
+
+**A panel accepts these from an address it has never enrolled.** Confirmed on an
+NX-6v2: this firmware armed and disarmed a panel while unenrolled, before it had
+ever been polled. Enrolment is for *supervision*, as the manual says — it is not
+an authorisation step, and nothing about being enrolled gates the command path.
+
+That is worth stating plainly because it is a property of the bus, not of this
+firmware: anything that can pull the data line low can arm or disarm the panel,
+without registering itself first. Physical access to the bus is equivalent to
+knowing a code.
+
+What enrolment *does* change is the reply. The panel acknowledges a command with
+`0x40` addressed to a keypad, so an unenrolled device transmits blind: it never
+hears the ack, retries, and stops only when the panel's own status shows the
+state it asked for. Expect two or three transmissions per command unenrolled,
+one when enrolled.
 
 `<addr>` is the sending keypad's own address.
 
