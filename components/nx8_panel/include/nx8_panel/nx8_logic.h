@@ -110,3 +110,33 @@ const char *nx8_arm_state_name(nx8_arm_state_t state);
 
 /** Home Assistant alarm_control_panel state string. */
 const char *nx8_arm_state_ha(nx8_arm_state_t state);
+
+/* ---------------------------------------------------------------- framing */
+
+/** Sentinel for "hide the rest of the message". */
+#define NX8_TRACE_HIDE_TO_END 0x7fffffff
+
+/**
+ * Bytes of header before the payload, given a message type byte.
+ *
+ * Bit 7 of the type means one extra header byte follows -- confirmed by
+ * capture, where a keypad sent the same Cancel press as both `d1 c0 04 01` and
+ * `51 04 01`, and both validated against the CRC.
+ *
+ * @return 2 normally, 3 when the type carries the extra byte.
+ */
+int nx8_header_len(uint8_t type);
+
+/** The message type with the extra-header-byte flag masked off. */
+static inline uint8_t nx8_base_type(uint8_t type) { return (uint8_t)(type & 0x7f); }
+
+/**
+ * Which symbol indices of a message must not be printed in a trace.
+ *
+ * Trace lines reach a RAM ring readable over the network console, so anything
+ * a trace prints is effectively public. Two message types carry user code
+ * material and neither may appear in clear.
+ *
+ * Writes a half-open index range [from, to); an empty range means print all.
+ */
+void nx8_trace_hide_range(uint8_t type, int *from, int *to);

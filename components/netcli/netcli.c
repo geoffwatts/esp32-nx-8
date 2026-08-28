@@ -81,7 +81,8 @@ static void cmd_help(bool authed) {
     out("  stats               bus, protocol and MQTT counters\r\n");
     out("  log [n]             recent log output, newest last\r\n");
     out("  events [n]          events kept in flash, survives reboots\r\n");
-    out("  trace on|off        log every message on the keypad bus\r\n");
+    out("  trace off|keys|all  log bus traffic; 'keys' filters out the\r\n");
+    out("                      constant panel status broadcasts\r\n");
     out("  time                current time and timezone\r\n");
     out("\r\nConfiguration (needs login)\r\n");
     out("  login <password>    password is set on the touchscreen\r\n");
@@ -89,6 +90,8 @@ static void cmd_help(bool authed) {
     out("  mqtt <uri> [u] [p]  store broker settings and reconnect\r\n");
     out("  update <url>        install firmware from a URL\r\n");
     out("  tz <posix>          set timezone, e.g. EST5EDT,M3.2.0,M11.1.0\r\n");
+    out("  secrets on|off      show user codes in the bus trace, in clear;\r\n");
+    out("                      resets to off when you disconnect\r\n");
     out("  reboot\r\n");
     out("  quit\r\n");
     out("\r\nArming, disarming and the alarm code are deliberately not available\r\n");
@@ -116,11 +119,12 @@ static void cmd_status(void) {
     out("wifi      %s %s\r\n", wifi_is_connected() ? wifi_get_ssid() : "(offline)",
         wifi_get_ip(ip, sizeof(ip)) ? ip : "");
     out("broker    %s\r\n", ha_mqtt_state_text(ha_mqtt_get_state()));
+    out("trace     %s%s\r\n", nx8_trace_mode_name(nx8_panel_trace_mode()),
+        nx8_panel_trace_secrets() ? "  (SHOWING CODES IN CLEAR)" : "");
     out("firmware  %s\r\n", ota_running_version());
     char now[48];
     timesync_now_string(now, sizeof(now));
     out("time      %s\r\n", now);
-    out("trace     %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
 }
 
 static void cmd_stats(void) {
@@ -136,6 +140,7 @@ static void cmd_stats(void) {
 
     out("messages %" PRIu32 "  crc_fail %" PRIu32 "  resync %" PRIu32 "  truncated %" PRIu32 "\r\n",
         panel.messages, panel.crc_failures, panel.resyncs, panel.timeouts);
+    out("         long-form %" PRIu32 " (carried a source address)\r\n", panel.long_form);
     out("polls    answered %" PRIu32 "  missed %" PRIu32 "\r\n",
         panel.poll_acks, panel.poll_ack_failures);
     out("commands sent %" PRIu32 "  given up %" PRIu32 "\r\n",
@@ -230,10 +235,13 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
         cmd_events(argc > 1 ? atoi(argv[1]) : 0);
     } else if (!strcmp(cmd, "trace")) {
         if (argc < 2) {
-            out("trace is %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
+            out("trace: %s\r\n", nx8_trace_mode_name(nx8_panel_trace_mode()));
         } else {
-            nx8_panel_set_trace(!strcmp(argv[1], "on"));
-            out("trace %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
+            nx8_trace_mode_t mode = NX8_TRACE_OFF;
+            if (!strcmp(argv[1], "all") || !strcmp(argv[1], "on")) mode = NX8_TRACE_ALL;
+            else if (!strcmp(argv[1], "keys")) mode = NX8_TRACE_KEYPADS;
+            nx8_panel_set_trace(mode);
+            out("trace: %s\r\n", nx8_trace_mode_name(mode));
         }
     } else if (!strcmp(cmd, "time")) {
         char now[48];
@@ -261,6 +269,15 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
     } else if (!*authed) {
         /* Everything past this point changes configuration. */
         out("'%s' needs a login first\r\n", cmd);
+    } else if (!strcmp(cmd, "secrets")) {
+        if (argc < 2) {
+            out("secrets are %s\r\n", nx8_panel_trace_secrets() ? "SHOWN" : "hidden");
+        } else {
+            bool on = !strcmp(argv[1], "on");
+            nx8_panel_set_trace_secrets(on);
+            out("bus trace now %s user codes\r\n", on ? "SHOWS" : "hides");
+            if (on) evlog_add(EVLOG_NET, "trace secrets revealed from console");
+        }
     } else if (!strcmp(cmd, "wifi")) {
         if (argc < 2) {
             out("usage: wifi <ssid> <password>\r\n");
@@ -368,6 +385,10 @@ static void netcli_task(void *arg) {
         s_client_fd = fd;
         serve_client();
         s_client_fd = -1;
+
+        /* Revealing codes is a deliberate, supervised act. It does not outlive
+         * the session that asked for it. */
+        nx8_panel_set_trace_secrets(false);
 
         shutdown(fd, SHUT_RDWR);
         close(fd);

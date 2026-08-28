@@ -110,3 +110,36 @@ const char *nx8_arm_state_ha(nx8_arm_state_t state) {
         default:                 return "unavailable";
     }
 }
+
+/* ---------------------------------------------------------------- framing */
+
+int nx8_header_len(uint8_t type) {
+    return (type & 0x80) ? 3 : 2;
+}
+
+void nx8_trace_hide_range(uint8_t type, int *from, int *to) {
+    int hdr = nx8_header_len(type);
+
+    *from = 0;
+    *to = 0;
+
+    switch (nx8_base_type(type)) {
+        case 0x70:
+            /* Panel -> keypad. Layout unknown, so blank the whole payload. */
+            *from = 2;
+            *to = NX8_TRACE_HIDE_TO_END;
+            break;
+        case 0x50:
+            /*
+             * Keypad -> panel: code plus function. Layout known, so blank only
+             * the two packed code bytes. The function byte stays visible -- it
+             * is what tells a disarm apart from a request to enter installer
+             * programming, and it is not a secret.
+             */
+            *from = hdr + 2;
+            *to = hdr + 4;
+            break;
+        default:
+            break;
+    }
+}

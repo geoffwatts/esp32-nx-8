@@ -162,9 +162,28 @@ const char *nx8_panel_error_text(esp_err_t err);
  * Off by default. When on, output goes out at INFO so it needs no log-level
  * changes, and it is verbose: a busy bus is tens of lines per second.
  */
-void nx8_panel_set_trace(bool enable);
+typedef enum {
+    NX8_TRACE_OFF = 0,
+    /**
+     * Only traffic to or from a keypad, minus the supervision trio (poll 0x10,
+     * ack 0x44, and the 0x96 a real keypad emits every cycle). The panel
+     * broadcasts status twenty-odd times a second, which buries anything
+     * interesting and fills the log ring in seconds; this leaves keypresses
+     * and little else.
+     */
+    NX8_TRACE_KEYPADS,
+    NX8_TRACE_ALL,
+} nx8_trace_mode_t;
 
-bool nx8_panel_trace_enabled(void);
+void nx8_panel_set_trace(nx8_trace_mode_t mode);
+
+nx8_trace_mode_t nx8_panel_trace_mode(void);
+
+const char *nx8_trace_mode_name(nx8_trace_mode_t mode);
+
+static inline bool nx8_panel_trace_enabled(void) {
+    return nx8_panel_trace_mode() != NX8_TRACE_OFF;
+}
 
 /**
  * @brief Include user code bytes in the trace instead of redacting them.
@@ -176,10 +195,14 @@ bool nx8_panel_trace_enabled(void);
  */
 void nx8_panel_set_trace_secrets(bool show);
 
+bool nx8_panel_trace_secrets(void);
+
 /** Counters for the diagnostics screen. */
 typedef struct {
     uint32_t messages;          /*!< complete messages parsed */
-    uint32_t crc_failures;      /*!< decoded but the checksum did not match */
+    uint32_t crc_failures;
+    /* Messages whose type had bit 7 set, i.e. carried a source address. */
+    uint32_t long_form;      /*!< decoded but the checksum did not match */
     uint32_t resyncs;           /*!< a message start arrived mid-message */
     uint32_t timeouts;          /*!< a message stopped part-way through */
     uint32_t poll_acks;         /*!< supervision polls answered */

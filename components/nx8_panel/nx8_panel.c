@@ -110,7 +110,12 @@ static nx8_panel_diag_t s_diag;
 
 /* ------------------------------------------------------------------ trace */
 
-static bool s_trace;
+static nx8_trace_mode_t s_trace;
+
+/* Address and type of the message being traced, so trace_flush() can decide
+ * whether it is worth printing. */
+static uint8_t s_trace_addr;
+static uint8_t s_trace_type;
 
 /* One message is accumulated here and flushed as a single log line, so the
  * bytes of a message stay together rather than being interleaved with whatever
@@ -122,7 +127,10 @@ static int64_t s_trace_prev_us;
 /* Position within the message being traced, and whether its payload carries
  * user code material. */
 static int s_trace_index;
-static bool s_trace_redact;
+/* Half-open range of symbol indices to blank out, so a trace can show the
+ * shape of a code-bearing message without showing the code. */
+static int s_trace_hide_from;
+static int s_trace_hide_to;
 static bool s_trace_show_secrets;
 
 void nx8_panel_set_trace_secrets(bool show) {
@@ -130,16 +138,39 @@ void nx8_panel_set_trace_secrets(bool show) {
     if (show) ESP_LOGW(TAG, "trace will include user code bytes IN CLEAR");
 }
 
-void nx8_panel_set_trace(bool enable) {
-    s_trace = enable;
-    ESP_LOGI(TAG, "bus trace %s", enable ? "ON" : "off");
+bool nx8_panel_trace_secrets(void) { return s_trace_show_secrets; }
+
+void nx8_panel_set_trace(nx8_trace_mode_t mode) {
+    s_trace = mode;
+    ESP_LOGI(TAG, "bus trace: %s", nx8_trace_mode_name(mode));
 }
 
-bool nx8_panel_trace_enabled(void) { return s_trace; }
+nx8_trace_mode_t nx8_panel_trace_mode(void) { return s_trace; }
+
+const char *nx8_trace_mode_name(nx8_trace_mode_t mode) {
+    switch (mode) {
+        case NX8_TRACE_KEYPADS: return "keypads only";
+        case NX8_TRACE_ALL:     return "everything";
+        default:                return "off";
+    }
+}
+
+/** Is this message worth printing under the current filter? */
+static bool trace_interesting(void) {
+    if (s_trace == NX8_TRACE_ALL) return true;
+    if (s_trace != NX8_TRACE_KEYPADS) return false;
+
+    /* Panel status broadcasts go to 0x00-0x07 and are pure noise here. */
+    if (s_trace_addr <= 0x07) return false;
+
+    /* Supervision runs constantly and says nothing about keypresses. */
+    if (s_trace_type == 0x10 || s_trace_type == 0x44 || s_trace_type == 0x96) return false;
+    return true;
+}
 
 static void trace_flush(void) {
     if (!s_trace_len) return;
-    ESP_LOGI(TAG, "%s", s_trace_line);
+    if (trace_interesting()) ESP_LOGI(TAG, "%s", s_trace_line);
     s_trace_len = 0;
 }
 
@@ -170,24 +201,37 @@ static void trace_symbol(uint16_t sym) {
                          (long long)gap_ms, (long long)(now / 1000), sym);
         s_trace_len = n > 0 ? (size_t)n : 0;
         s_trace_index = 1;
-        s_trace_redact = false;
+        s_trace_hide_from = s_trace_hide_to = 0;
+        s_trace_addr = (uint8_t)(sym & 0xff);
+        s_trace_type = 0;
         return;
     }
 
     if (!s_trace_len || s_trace_len >= sizeof(s_trace_line) - 4) return;
 
     /*
-     * Second symbol is the message type. 0x70 is the pin-return message, whose
-     * payload carries user code material -- for codes typed on the physical
-     * keypads as well as ours. Redact it: these lines end up in the RAM ring
-     * and, from there, anywhere logs can be read remotely.
+     * Second symbol is the message type. Two kinds carry user code material and
+     * neither may reach the RAM ring in clear -- these lines are readable over
+     * the network console, so anything printed here is effectively public.
+     *
+     *   0x70  pin-return, panel -> keypad. Layout unknown, so blank the lot.
+     *   0xd0  code + function, keypad -> panel. Layout known, so blank just the
+     *         two packed code bytes and leave the function byte visible; that
+     *         byte is what distinguishes a disarm from a request to enter
+     *         installer programming, and it is not a secret.
+     *
+     * Bit 7 of the type means a source-address byte follows, which shifts the
+     * payload along by one.
      */
-    if (s_trace_index == 1 && (sym & 0xff) == 0x70 && !s_trace_show_secrets) {
-        s_trace_redact = true;
+    if (s_trace_index == 1) {
+        s_trace_type = (uint8_t)(sym & 0xff);
+        if (!s_trace_show_secrets) {
+            nx8_trace_hide_range(s_trace_type, &s_trace_hide_from, &s_trace_hide_to);
+        }
     }
 
     int n;
-    if (s_trace_redact && s_trace_index >= 2) {
+    if (s_trace_index >= s_trace_hide_from && s_trace_index < s_trace_hide_to) {
         n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len, " ..");
     } else {
         n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len, " %02x", sym);
@@ -198,6 +242,9 @@ static void trace_symbol(uint16_t sym) {
 
 /* Receive-side scratch, owned by the receive task. */
 static uint8_t s_msg[NX8_MSG_MAX];
+/* Bytes of header before the payload: address + type, plus a source address
+ * when the type has bit 7 set. */
+static int s_hdr_len = 2;
 static uint16_t s_pushback;
 static bool s_have_pushback;
 
@@ -486,6 +533,14 @@ static bool crc_ok(int len) {
 }
 
 static void handle_status_message(void) {
+    /* parse_zones()/parse_partition() and the lengths below all assume the
+     * payload starts at s_msg[2]. The panel has never been seen to broadcast
+     * status in long form; if it ever does, skip it rather than misparse it. */
+    if (s_hdr_len != 2) {
+        trace_note("  (long-form status, skipped)");
+        return;
+    }
+
     switch (s_msg[1]) {
         case 0x04: /* triggered zones */
             trace_note("  zones");
@@ -525,10 +580,12 @@ static void handle_status_message(void) {
 }
 
 static void handle_message_for_us(void) {
-    switch (s_msg[1]) {
+    const int hdr = s_hdr_len;
+
+    switch (nx8_base_type(s_msg[1])) {
         case 0x10: { /* supervision poll -- an unanswered one trips the panel's service LED */
             trace_note("  POLL for us");
-            if (!crc_ok(2)) break;
+            if (!crc_ok(hdr)) break;
 
             int64_t t0 = esp_timer_get_time();
             esp_err_t err = nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
@@ -546,10 +603,10 @@ static void handle_message_for_us(void) {
         }
         case 0x40: /* our last command was accepted */
             trace_note("  ACK for us");
-            if (crc_ok(2)) xSemaphoreGive(s_acked);
+            if (crc_ok(hdr)) xSemaphoreGive(s_acked);
             break;
         case 0x70: /* PIN echo */
-            if (read_payload(2, 8) && crc_ok(8)) {
+            if (read_payload(hdr, hdr + 6) && crc_ok(hdr + 6)) {
                 esp_err_t err = nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
                 if (err != ESP_OK) ESP_LOGW(TAG, "PIN echo ack failed: %s", esp_err_to_name(err));
             }
@@ -701,6 +758,27 @@ static void nx8_receive_task(void *arg) {
         }
         s_msg[1] = (uint8_t)sym;
 
+        /*
+         * Bit 7 of the type means a source-address byte follows. Confirmed by
+         * capture: a keypad sends Cancel as either `d1 c0 04 01` or `51 04 01`,
+         * and both forms check out against the CRC. Dispatching on the raw type
+         * byte therefore drops every long-form message on the floor -- which
+         * would be invisible right up until the panel polled us that way and we
+         * failed to answer, lighting its service LED for no discoverable
+         * reason.
+         */
+        s_hdr_len = nx8_header_len(s_msg[1]);
+        if (s_hdr_len > 2) {
+            if (!next_symbol(&sym, pdMS_TO_TICKS(500))) continue;
+            if (sym & 0x100) {
+                s_pushback = sym;
+                s_have_pushback = true;
+                continue;
+            }
+            s_msg[2] = (uint8_t)sym;
+            s_diag.long_form++;
+        }
+
         last_message_us = esp_timer_get_time();
         last_restart_us = last_message_us;
         mark_bus(true);
@@ -708,7 +786,7 @@ static void nx8_receive_task(void *arg) {
         /* Feed the survey before dispatch: a poll to a keypad followed by a
          * reply to the panel is what distinguishes a live address from an
          * enrolled-but-missing one. */
-        if (s_msg[0] > 0x07 && s_msg[1] == 0x10) {
+        if (s_msg[0] > 0x07 && nx8_base_type(s_msg[1]) == 0x10) {
             nx8_survey_saw_poll(&s_survey, s_msg[0]);
             if (s_msg[0] == s_cfg.keypad_addr) {
                 s_last_polled_us = esp_timer_get_time();
@@ -719,7 +797,7 @@ static void nx8_receive_task(void *arg) {
                     s_surveying = false;
                 }
             }
-        } else if (s_msg[0] == NX8_PANEL_ADDR && s_msg[1] == 0x44) {
+        } else if (s_msg[0] == NX8_PANEL_ADDR && nx8_base_type(s_msg[1]) == 0x44) {
             nx8_survey_saw_reply(&s_survey);
         } else {
             nx8_survey_saw_other(&s_survey);

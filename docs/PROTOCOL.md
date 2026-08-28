@@ -32,6 +32,33 @@ receiver finds message boundaries — there is no inter-message framing beyond i
 
 The first symbol's low eight bits are the **destination address**.
 
+### Bit 7 of the type byte — verified
+
+The second symbol is the message type. **Bit 7 set means one extra header byte
+follows before the payload**, so one logical message has two encodings on the
+wire:
+
+| Form | Bytes | Fletcher-16 |
+|---|---|---|
+| Long | `08 d1 c0 04 01` | valid |
+| Short | `08 51 04 01` | valid |
+
+Both were captured from the same keypad pressing the same key (Cancel) four
+seconds apart, and both check out. A third case confirms it: the `0x96`
+heartbeat below validates only when read as type `0x16` with one extra header
+byte.
+
+A receiver must mask bit 7 before dispatching on the type, and shift the payload
+along by one when it was set. Dispatching on the raw byte silently drops every
+long-form message — which stays invisible until the panel polls *this* device
+that way and gets no answer, lighting its service LED for no discoverable
+reason.
+
+In keypress messages that extra byte is the sending keypad's address. In the
+`0x96` heartbeat it is `0x08`, the panel's own. So "source address" is the
+likely reading but not a confirmed one; it does not affect decoding, because the
+byte is skipped either way.
+
 ## Addresses — verified
 
 | Address | Meaning |
@@ -152,12 +179,18 @@ has to hold the state itself.
 |---|---|---|---|
 | `0x10` | 4 | Supervision poll | verified |
 | `0x40` | 4 | Command acknowledged | from upstream |
-| `0x70` | 10 | PIN echo | from upstream |
+| `0x70` | 10 | PIN echo / programming feedback | verified to exist, payload unread |
 
-**`0x70` carries user code material** — for codes typed on the physical keypads
-as well as this device's stored one. This firmware redacts its payload from
-traces by default, because those lines reach a log ring that can be read over
-the network.
+`0x70` is also what the panel sends back when a keypad requests installer
+programming — see below. Its payload has not been decoded.
+
+**Both `0x70` and `0xd0` carry user code material.** `0x70` travels panel →
+keypad and `0xd0` keypad → panel, and it is the second that carries the code a
+human just typed. This firmware redacts both from traces by default, because
+those lines reach a log ring readable over the network console; for `0xd0` it
+blanks only the two packed code bytes, leaving the function byte visible, since
+that byte distinguishes a disarm from a request to enter programming and is not
+a secret. `secrets on` at the console lifts the redaction for one session.
 
 ## Messages a keypad sends
 
@@ -165,7 +198,7 @@ the network.
 |---|---|---|
 | `08 44 00` | Poll reply | verified |
 | `08 40 00` | PIN echo acknowledgement | from upstream |
-| `08 96 08 02 00 01 …` | Unknown; a real keypad emits one every ~1.45 s | observed, unexplained |
+| `08 96 08 02 00 01 7f` | Heartbeat; long form of type `0x16`, payload `02 00 01 7f`. A real keypad emits one every ~3 s | verified framing, unknown meaning |
 
 ### Commands
 
@@ -192,15 +225,67 @@ one when enrolled.
 | Arm away | `08 d1 <addr> 02 01` |
 | Arm stay | `08 d1 <addr> 00 01` |
 | Disarm | `08 d0 <addr> 00 01 <code_1_2> <code_3_4> 00` |
+| Enter programming | `08 d0 <addr> 01 01 <code_1_2> <code_3_4> 00` |
 
-`0xd1` looks like "keypad button pressed", with byte 3 the button index — `0x00`
-Stay, `0x02` Away. Other indices plausibly reach Chime, Bypass and the panic
-buttons, but nobody has mapped them. That is the obvious next piece of protocol
-work, and it wants doing one index at a time with a trace running.
+### Digits never appear on the bus — verified
 
-Code digits are packed two per byte, first digit in the low nibble. A six-digit
-code presumably fills the trailing byte the same way; that is an inference from
-the spare byte, not something a six-digit panel has confirmed.
+A keypad buffers keystrokes locally and transmits nothing until it has a
+complete instruction. Pressing `1 2 3 4 5 6 7 8 9 0` produced exactly seven
+messages — `1234`, `2345`, `3456`, `4567`, `5678`, `6789`, `7890` — a sliding
+four-digit window, one message per complete code. `*` and `#` produced nothing
+at all.
+
+So there is no per-key protocol to emulate and no digit index to discover. A
+device drives the panel by sending the same completed instructions a keypad
+sends, which this firmware already does.
+
+### `0xd1` — button pressed
+
+Byte 3 is the button index, byte 4 the partition mask.
+
+| Index | Button | Status |
+|---|---|---|
+| `0x00` | Stay | verified |
+| `0x01` | Chime | verified |
+| `0x02` | Away / Exit | verified |
+| `0x03` | *unknown* | — |
+| `0x04` | Cancel | verified |
+
+Away and Exit are one physical key on a NetworX keypad: it arms Away when the
+panel is disarmed and leaves programming when the panel is in program mode.
+Bypass sends nothing on its own — like the digits, it waits for the zone number
+that follows.
+
+The panic buttons were deliberately not mapped. They are two-key holds that fire
+the siren immediately, and there is no safe way to probe them on a live panel.
+
+### `0xd0` — code plus function
+
+Byte 3 is the function, byte 4 the partition mask, bytes 5–6 the packed code.
+
+| Function | Meaning | Status |
+|---|---|---|
+| `0x00` | Disarm | verified |
+| `0x01` | Enter installer programming | verified |
+
+Code digits are packed two per byte, first digit in the low nibble — `91 65`
+decodes to `1956`. A six-digit code presumably fills the trailing byte the same
+way; that is an inference from the spare byte, not something a six-digit panel
+has confirmed.
+
+### Installer programming
+
+`*8` followed by the go-to-program code arrives as the ordinary `0xd0` message
+with function `0x01`. There is no separate programming protocol: the manual is
+explicit that *"all modules connected to the NX-6V2 are programmed through the
+keypad"*, and the bus bears that out.
+
+The panel answers with a `0x70` addressed to the requesting keypad. That frame
+is the programming feedback — on a physical keypad it drives the Ready, Armed
+and zone LEDs that show which location and segment you are in, and what data it
+holds. **Its payload has not been decoded.** Until it is, a device can enter
+programming but cannot see where it is, which is not a state worth writing from:
+reading a location back is the only way to confirm a write landed.
 
 **The disarm message is "code + off".** Sending it to a panel that is already
 disarmed *arms* it. This is the single most dangerous property of the protocol,

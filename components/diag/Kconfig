@@ -2,7 +2,7 @@ menu "NX-8 diagnostics"
 
 config NX8_LOG_RING_BYTES
     int "In-RAM log ring size (bytes)"
-    default 8192
+    default 32768
     range 512 65536
     help
         Recent ESP_LOG output is kept here so it can be read back on the

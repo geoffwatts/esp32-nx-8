@@ -81,6 +81,15 @@ void test_no_resurvey_when_no_other_keypad_is_polled(void);
 void test_no_resurvey_while_still_being_polled(void);
 void test_no_resurvey_twice_in_quick_succession(void);
 
+void test_short_form_header_is_two_bytes(void);
+void test_long_form_header_is_three_bytes(void);
+void test_base_type_strips_the_flag(void);
+void test_ordinary_messages_are_printed_whole(void);
+void test_pin_echo_payload_is_hidden_entirely(void);
+void test_long_form_code_bytes_are_hidden_but_the_function_is_not(void);
+void test_short_form_code_bytes_shift_with_the_header(void);
+void test_no_code_byte_is_ever_left_visible(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -146,6 +155,15 @@ int main(void) {
     RUN_TEST(test_no_resurvey_when_no_other_keypad_is_polled);
     RUN_TEST(test_no_resurvey_while_still_being_polled);
     RUN_TEST(test_no_resurvey_twice_in_quick_succession);
+
+    RUN_TEST(test_short_form_header_is_two_bytes);
+    RUN_TEST(test_long_form_header_is_three_bytes);
+    RUN_TEST(test_base_type_strips_the_flag);
+    RUN_TEST(test_ordinary_messages_are_printed_whole);
+    RUN_TEST(test_pin_echo_payload_is_hidden_entirely);
+    RUN_TEST(test_long_form_code_bytes_are_hidden_but_the_function_is_not);
+    RUN_TEST(test_short_form_code_bytes_shift_with_the_header);
+    RUN_TEST(test_no_code_byte_is_ever_left_visible);
 
     return UNITY_END();
 }
