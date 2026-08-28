@@ -104,20 +104,30 @@ def numeric_segments(text, heading_re):
     return out
 
 
-def build(model, manual, bits, numerics, descs):
+def build(model, manual, bits, numerics, descs, cats=None, catlist=None):
+    """cats: the range list from parse_categories; catlist: filled with the
+    ordered category names so the emitter can index into them."""
     used = set()
     rows = []
     covered = set()
 
+    order = []
+
+    def cat_of(loc):
+        name = _loc.categorise(loc, descs.get(loc, ("", 0, 0))[0], cats or [])
+        if name not in order:
+            order.append(name)
+        return order.index(name)
+
     for (loc, seg, bit) in sorted(bits):
         text = bits[(loc, seg, bit)]
-        rows.append((loc, seg, bit, 0, 1, slug(text, used), text))
+        rows.append((loc, seg, bit, 0, 1, cat_of(loc), slug(text, used), text))
         covered.add(loc)
     for (loc, seg) in sorted(numerics):
         if descs.get(loc) and descs[loc][2] != 2:
             continue  # the location is feature bits; this heading is not a value
         name, lo, hi = numerics[(loc, seg)]
-        rows.append((loc, seg, 0, lo, hi, slug(name, used), name))
+        rows.append((loc, seg, 0, lo, hi, cat_of(loc), slug(name, used), name))
         covered.add(loc)
 
     # Anything the manual names as a location but never breaks down -- ranges
@@ -132,8 +142,10 @@ def build(model, manual, bits, numerics, descs):
         name, segs, kind = descs[loc]
         for seg in range(1, segs + 1):
             label = name if segs == 1 else "%s segment %d" % (name, seg)
-            rows.append((loc, seg, 0, 0, 255, slug(label, used), label[:44]))
+            rows.append((loc, seg, 0, 0, 255, cat_of(loc), slug(label, used), label[:44]))
 
+    if catlist is not None:
+        catlist.extend(order)
     return sorted(rows)
 
 
@@ -142,12 +154,22 @@ def guard(name):
             else "CONFIG_NX8_TABLE_NX6V2")
 
 
+def emit_cats(name, cats):
+    print("#if %s" % guard(name))
+    print("static const char *const %s[] = {" % name)
+    for c in cats:
+        print('    "%s",' % c.replace('"', "'"))
+    print("};")
+    print("#endif")
+
+
 def emit(name, rows):
     print("#if %s" % guard(name))
     print("static const nx8_setting_t %s[] = {" % name)
-    for loc, seg, bit, lo, hi, sl, text in rows:
+    for loc, seg, bit, lo, hi, cat, sl, text in rows:
         text = text.replace("\\", "").replace('"', "'")
-        print('    {%3d, %2d, %d, %3d, %3d, "%s", "%s"},' % (loc, seg, bit, lo, hi, sl, text))
+        print('    {%3d, %2d, %d, %3d, %3d, %2d, "%s", "%s"},'
+              % (loc, seg, bit, lo, hi, cat, sl, text))
     print("};")
     print("#endif")
 
@@ -156,14 +178,17 @@ if __name__ == "__main__":
     nx6_text = open("/tmp/nx6.txt", errors="replace").read()
     nx8_text = open("/tmp/nx8.txt", errors="replace").read()
 
+    c6, c8 = [], []
     nx6 = build("nx6v2", nx6_text,
                 _loc.parse_bits(nx6_text, r"(?m)^(?=Location \d+)"),
                 numeric_segments(nx6_text, r"(?m)^(?=Location \d+)"),
-                _loc.expand_ranges(_loc.RANGES_NX6V2, _loc.parse_nx6(nx6_text)))
+                _loc.expand_ranges(_loc.RANGES_NX6V2, _loc.parse_nx6(nx6_text)),
+                _loc.parse_categories(nx6_text), c6)
     nx8 = build("nx8", nx8_text,
                 _loc.parse_bits(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
                 numeric_segments(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
-                _loc.expand_ranges(_loc.RANGES_NX8, _loc.parse_nx8(nx8_text)))
+                _loc.expand_ranges(_loc.RANGES_NX8, _loc.parse_nx8(nx8_text)),
+                _loc.parse_categories(nx8_text), c8)
 
     if "--stats" in sys.argv:
         for nm, rows in (("NX-6V2", nx6), ("NX-8", nx8)):
@@ -177,6 +202,10 @@ if __name__ == "__main__":
                   file=sys.stderr)
         sys.exit(0)
 
+    emit_cats("s_cat_nx6v2", c6)
+    print()
     emit("s_set_nx6v2", nx6)
+    print()
+    emit_cats("s_cat_nx8", c8)
     print()
     emit("s_set_nx8", nx8)

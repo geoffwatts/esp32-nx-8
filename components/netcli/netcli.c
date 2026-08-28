@@ -98,6 +98,7 @@ static void cmd_help(bool authed) {
     out("  unlock / lock       allow or forbid writes in this session\r\n");
     out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
+    out("  en                  configuration mode, grouped as the manual groups it\r\n");
     out("  user list|get|set|delete    read and change user codes\r\n");
     out("  config [text]       search settings by name\r\n");
     out("  config get <name>   read one setting\r\n");
@@ -254,20 +255,240 @@ static bool check_password(const char *given) {
 
 /* ---------------------------------------------------------------- session */
 
-static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit,
-                        bool *prog) {
+/*
+ * Everything one console session remembers. Was a growing list of by-reference
+ * parameters; the configuration mode needs two more, and the next feature would
+ * need another.
+ */
+typedef struct {
+    bool authed;
+    bool quit;
+    bool writes;      /*!< 'unlock' has been given */
+    bool config;      /*!< inside configuration mode */
+    int category;     /*!< which group, or -1 at the top of it */
+    int auth_failures;
+} session_t;
+
+/** Where you are, in the prompt, the way a network device does it. */
+static void prompt(const session_t *ses) {
+    if (!ses->config) {
+        out("> ");
+    } else if (ses->category < 0) {
+        out("# ");
+    } else {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+        const char *c = nx8_category(model, ses->category);
+        out("%s # ", c ? c : "?");
+    }
+}
+
+/** List the setting groups this panel's table defines. */
+static void cmd_categories(nx8_model_t model) {
+    int nc = nx8_category_count(model);
+    int ns;
+    const nx8_setting_t *t = nx8_settings(model, &ns);
+
+    if (!nc) {
+        out("no tables compiled in for %s\r\n", nx8_model_name(model));
+        return;
+    }
+    for (int c = 0; c < nc; c++) {
+        int n = 0;
+        for (int i = 0; i < ns; i++) {
+            if (t[i].category == c) n++;
+        }
+        out("  %-38s %3d setting%s\r\n", nx8_category(model, c), n, n == 1 ? "" : "s");
+    }
+    out("\r\nType a group name to enter it. '..' goes back, 'end' leaves.\r\n");
+}
+
+/**
+ * Match a group by name, accepting any unambiguous prefix.
+ *
+ * @return the index, -1 for no match, -2 when several matched.
+ */
+static int find_category(nx8_model_t model, const char *name) {
+    int nc = nx8_category_count(model);
+    int hit = -1;
+
+    for (int c = 0; c < nc; c++) {
+        const char *cn = nx8_category(model, c);
+        if (!strcasecmp(cn, name)) return c;
+        if (!strncasecmp(cn, name, strlen(name))) hit = (hit >= 0) ? -2 : c;
+    }
+    return hit;
+}
+
+/** Read one setting's current value into `out`, which must hold 12 bytes. */
+static esp_err_t setting_value(const nx8_setting_t *set, char *outbuf) {
+    nx8_prog_location_t loc;
+    esp_err_t err = nx8_prog_read(0, set->location, &loc);
+
+    if (err != ESP_OK) return err;
+    if (set->segment < 1 || set->segment > loc.segments) return ESP_ERR_INVALID_SIZE;
+
+    uint8_t cur = loc.data[set->segment - 1];
+    if (set->bit) {
+        snprintf(outbuf, 12, "%s", (cur & (1 << (set->bit - 1))) ? "on" : "off");
+    } else {
+        snprintf(outbuf, 12, "%u", cur);
+    }
+    return ESP_OK;
+}
+
+/** Every setting in a group, with what the panel currently holds. */
+static void cmd_print_category(nx8_model_t model, int category) {
+    int ns;
+    const nx8_setting_t *t = nx8_settings(model, &ns);
+    uint8_t last = 0xff;
+
+    for (int i = 0; i < ns; i++) {
+        if (t[i].category != category) continue;
+
+        /* One read per location, not per setting: a group can hold sixty. */
+        char v[12] = "?";
+        if (setting_value(&t[i], v) != ESP_OK) snprintf(v, sizeof(v), "unreadable");
+        if (t[i].location != last) {
+            out("  [location %u]\r\n", t[i].location);
+            last = t[i].location;
+        }
+        out("    %-44s %s\r\n", t[i].text, v);
+    }
+}
+
+/** Set a setting by the name the manual gives it. */
+static void cmd_set_named(nx8_model_t model, session_t *ses, const char *name,
+                          const char *value) {
+    int ns;
+    const nx8_setting_t *t = nx8_settings(model, &ns);
+    const nx8_setting_t *found = NULL;
+
+    if (!name || !value) {
+        out("usage: set \"<name>\" <on|off|number>\r\n");
+        return;
+    }
+    for (int i = 0; i < ns && !found; i++) {
+        if (t[i].category != ses->category) continue;
+        if (!strcasecmp(t[i].text, name) || !strcasecmp(t[i].name, name)) found = &t[i];
+    }
+    if (!found) {
+        out("nothing called '%s' in this group -- 'print' lists them\r\n", name);
+        return;
+    }
+    if (!ses->writes) {
+        out("writes are locked -- 'unlock' first\r\n");
+        return;
+    }
+    if (nx8_prog_location_locked(found->location)) {
+        out("'%s' is in location %u, which holds the go-to-program code or its\r\n"
+            "authorisation. This device will not write those.\r\n",
+            found->text, found->location);
+        return;
+    }
+
+    nx8_prog_location_t loc;
+    if (nx8_prog_read(0, found->location, &loc) != ESP_OK) {
+        out("could not read location %u\r\n", found->location);
+        return;
+    }
+    uint8_t cur = loc.data[found->segment - 1];
+    uint8_t want;
+
+    if (found->bit) {
+        bool on = !strcasecmp(value, "on") || !strcmp(value, "1");
+        want = on ? (uint8_t)(cur | (1 << (found->bit - 1)))
+                  : (uint8_t)(cur & ~(1 << (found->bit - 1)));
+    } else {
+        int v = atoi(value);
+        if (v < found->min || v > found->max) {
+            out("'%s' takes %u to %u; %d is outside that\r\n",
+                found->text, found->min, found->max, v);
+            return;
+        }
+        want = (uint8_t)v;
+    }
+
+    esp_err_t err = nx8_prog_set(0, found->location, found->segment - 1, want);
+    if (err == ESP_OK) out("Set \"%s\" to %s\r\n", found->text, value);
+    else out("failed: %s\r\n", esp_err_to_name(err));
+}
+
+static void handle_line(char *line, session_t *ses) {
     char *argv[MAX_ARGS] = {0};
     int argc = 0;
 
-    for (char *tok = strtok(line, " \t"); tok && argc < MAX_ARGS; tok = strtok(NULL, " \t")) {
-        argv[argc++] = tok;
+    /*
+     * Split on whitespace, but keep "quoted phrases" whole: settings are named
+     * the way the manual names them, and most of those names contain spaces.
+     */
+    for (char *p = line; *p && argc < MAX_ARGS;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (*p == '"') {
+            argv[argc++] = ++p;
+            while (*p && *p != '"') p++;
+        } else {
+            argv[argc++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+        }
+        if (*p) *p++ = '\0';
     }
     if (!argc) return;
+
+    /* ---- configuration mode ---------------------------------------- */
+    if (ses->config) {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+        const char *cmd0 = argv[0];
+
+        if (!strcmp(cmd0, "?") || !strcmp(cmd0, "help")) {
+            if (ses->category < 0) {
+                cmd_categories(model);
+            } else {
+                out("  print                 every setting here, with its value\r\n");
+                out("  set \"<name>\" <value>  on/off, or a number\r\n");
+                out("  ..                    back to the group list\r\n");
+                out("  end                   leave configuration mode\r\n");
+            }
+            return;
+        }
+        if (!strcmp(cmd0, "..")) {
+            if (ses->category < 0) ses->config = false;
+            else ses->category = -1;
+            return;
+        }
+        if (!strcmp(cmd0, "end") || !strcmp(cmd0, "exit")) {
+            ses->config = false;
+            ses->category = -1;
+            return;
+        }
+        if (ses->category >= 0 && (!strcmp(cmd0, "print") || !strcmp(cmd0, "show"))) {
+            cmd_print_category(model, ses->category);
+            return;
+        }
+        if (ses->category >= 0 && !strcmp(cmd0, "set")) {
+            cmd_set_named(model, ses, argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            return;
+        }
+        if (ses->category < 0) {
+            /* Anything else at the top of configuration mode is a group name. */
+            int c = find_category(model, cmd0);
+            if (c == -2) {
+                out("'%s' matches more than one group\r\n", cmd0);
+            } else if (c < 0) {
+                out("no group called '%s' -- '?' lists them\r\n", cmd0);
+            } else {
+                ses->category = c;
+            }
+            return;
+        }
+        out("not understood here -- '?' for what this group accepts\r\n");
+        return;
+    }
 
     const char *cmd = argv[0];
 
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
-        cmd_help(*authed);
+        cmd_help(ses->authed);
     } else if (!strcmp(cmd, "status")) {
         cmd_status();
     } else if (!strcmp(cmd, "stats")) {
@@ -298,20 +519,20 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             out("No console password is set. Set one under Settings -> Remote\r\n"
                 "console on the touchscreen; it cannot be set over the network.\r\n");
         } else if (argc > 1 && check_password(argv[1])) {
-            *authed = true;
+            ses->authed = true;
             out("authenticated\r\n");
             evlog_add(EVLOG_NET, "console login");
         } else {
             out("wrong password\r\n");
-            if (++*auth_failures >= MAX_AUTH_FAILURES) {
+            if (++ses->auth_failures >= MAX_AUTH_FAILURES) {
                 out("too many attempts, closing\r\n");
                 evlog_add(EVLOG_NET, "console auth failures");
-                *quit = true;
+                ses->quit = true;
             }
         }
     } else if (!strcmp(cmd, "quit") || !strcmp(cmd, "exit")) {
-        *quit = true;
-    } else if (!*authed) {
+        ses->quit = true;
+    } else if (!ses->authed) {
         /* Everything past this point changes configuration. */
         out("'%s' needs a login first\r\n", cmd);
     } else if (!strcmp(cmd, "config")) {
@@ -348,7 +569,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             if (!set) {
                 out("no setting called '%s' -- 'config <text>' searches\r\n",
                     argc > 2 ? argv[2] : "");
-            } else if (!strcmp(argv[1], "set") && !*prog) {
+            } else if (!strcmp(argv[1], "set") && !ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
             } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(set->location)) {
                 out("'%s' lives in location %u, which holds the go-to-program\r\n"
@@ -436,7 +657,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             bool del = !strcmp(argv[1], "delete");
             int u = atoi(argv[2]);
 
-            if (!*prog) {
+            if (!ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
             } else if (!del && argc < 4) {
                 out("usage: user set <n> <4 or 6 digits>\r\n");
@@ -456,6 +677,17 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
         } else {
             out("usage: user list | get <n> | set <n> <code> | delete <n>\r\n");
         }
+    } else if (!strcmp(cmd, "en") || !strcmp(cmd, "configure")) {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+        if (!nx8_category_count(model)) {
+            out("this build carries no tables for %s, so there is nothing to\r\n"
+                "navigate. Locations still read and write by number.\r\n",
+                nx8_model_name(model));
+        } else {
+            ses->config = true;
+            ses->category = -1;
+            out("%s configuration. '?' lists the groups.\r\n", nx8_model_name(model));
+        }
     } else if (!strcmp(cmd, "unlock")) {
         /*
          * A local interlock, and honest about being one. The panel does not
@@ -464,7 +696,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
          * only so that rewriting an alarm panel's settings takes a deliberate
          * second step rather than a single mistyped command.
          */
-        *prog = true;
+        ses->writes = true;
         out("Writes unlocked for this session.\r\n"
             "\r\n"
             "This is a guard in this device, not in the panel. The panel serves\r\n"
@@ -473,7 +705,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             "42. Nothing here is protecting the panel; it protects you from a\r\n"
             "typo.\r\n");
     } else if (!strcmp(cmd, "lock")) {
-        *prog = false;
+        ses->writes = false;
         out("writes locked\r\n");
     } else if (!strcmp(cmd, "prog")) {
         if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set") &&
@@ -482,7 +714,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                 "       prog set <location> <segment> <value>\r\n"
                 "       prog bit <location> <segment> <bit> on|off\r\n"
                 "Segments and bits are 1-based, as the manual numbers them.\r\n");
-        } else if (!*prog && !strcmp(argv[1], "set")) {
+        } else if (!ses->writes && !strcmp(argv[1], "set")) {
             out("writes are locked -- 'unlock' first\r\n");
         } else if (!strcmp(argv[1], "bit")) {
             /*
@@ -498,7 +730,7 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
 
             if (argc < 6 || seg < 1 || bit < 1 || bit > 8) {
                 out("usage: prog bit <location> <segment> <bit 1-8> on|off\r\n");
-            } else if (!*prog) {
+            } else if (!ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
             } else if (n == 42 || n == 43) {
                 out("refusing: locations 42 and 43 are the go-to-program code\r\n"
@@ -709,15 +941,12 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
 static void serve_client(void) {
     char line[NETCLI_LINE_MAX];
     size_t len = 0;
-    bool authed = false;
-    bool quit = false;
-    bool prog = false;
-    int auth_failures = 0;
+    session_t ses = {.category = -1};
 
     cmd_help(false);
-    out("> ");
+    prompt(&ses);
 
-    while (!quit && s_running) {
+    while (!ses.quit && s_running) {
         char buf[64];
         int n = recv(s_client_fd, buf, sizeof(buf), 0);
 
@@ -727,14 +956,14 @@ static void serve_client(void) {
             break;
         }
 
-        for (int i = 0; i < n && !quit; i++) {
+        for (int i = 0; i < n && !ses.quit; i++) {
             char c = buf[i];
             if (c == '\r') continue;
             if (c == '\n') {
                 line[len] = '\0';
-                handle_line(line, &authed, &auth_failures, &quit, &prog);
+                handle_line(line, &ses);
                 len = 0;
-                if (!quit) out("> ");
+                if (!ses.quit) prompt(&ses);
             } else if (len < sizeof(line) - 1) {
                 line[len++] = c;
             }

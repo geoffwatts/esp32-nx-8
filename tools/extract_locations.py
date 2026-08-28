@@ -217,6 +217,53 @@ def emit_bits(name, bits):
     print("#endif")
 
 
+def parse_categories(text):
+    """Group locations the way the manual's own contents page does.
+
+    Headings such as "Locations 0 to 18 - Reporting" give the grouping
+    directly. Locations no range covers become a category of their own, named
+    after themselves -- which reads better than a catch-all, because the ones
+    that fall through are the individually-named options like "System timers"
+    and "Keypad sounder control".
+    """
+    ranges = []
+    seen = set()
+    pat = re.compile(r"^Locations (\d+) (?:to|and) (\d+)\s*[-–]\s*([A-Za-z][^.\n0-9]{2,46})",
+                     re.M)
+    for m in pat.finditer(text):
+        lo, hi = int(m.group(1)), int(m.group(2))
+        name = re.sub(r"\s+", " ", m.group(3)).strip(" .-")
+        if lo > hi or (lo, hi) in seen or not name:
+            continue
+        seen.add((lo, hi))
+        ranges.append((lo, hi, name))
+    # A few contents-page headings wrap mid-phrase, so the parsed name stops at
+    # a conjunction, and one loses its name entirely. Corrected by location
+    # range rather than by string, so a reflow of the PDF cannot silently
+    # reintroduce them.
+    FIXUPS = {
+        (42, 43): "Go to program code and authorization",
+        (88, 91): "Partition account codes and features",
+        (56, 83): "4+2 format communicator codes",
+    }
+    have = {(lo, hi) for lo, hi, _ in ranges}
+    ranges = [(lo, hi, FIXUPS.get((lo, hi), n)) for lo, hi, n in ranges]
+    for (lo, hi), n in FIXUPS.items():
+        if (lo, hi) not in have:
+            ranges.append((lo, hi, n))
+
+    ranges.sort()
+    return ranges
+
+
+def categorise(location, name, ranges):
+    for lo, hi, cat in ranges:
+        if lo <= location <= hi:
+            return cat
+    # Its own category, named after itself.
+    return re.sub(r"\s+", " ", name).strip(" .-")[:34]
+
+
 # Ranges the manuals describe as a pattern rather than location by location.
 # Cited so each can be checked: a wrong shape here writes to the wrong segment.
 #

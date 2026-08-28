@@ -56,6 +56,7 @@ typedef struct {
     uint8_t bit;     /*!< 0 for a whole numerical segment, else the bit 1..8 */
     uint8_t min;     /*!< numerical only */
     uint8_t max;
+    uint8_t category; /*!< index into nx8_category() for this panel */
     const char *name; /*!< slug, e.g. "entry-time-1" */
     const char *text; /*!< the manual's own wording */
 } nx8_setting_t;
@@ -71,6 +72,19 @@ const nx8_setting_t *nx8_settings(nx8_model_t model, int *count);
 
 /** Look one up by slug, or NULL. */
 const nx8_setting_t *nx8_setting_find(nx8_model_t model, const char *name);
+
+/**
+ * Setting groups, taken from the manual's own contents page.
+ *
+ * "Locations 0 to 18 - Reporting" and its siblings give the grouping directly;
+ * locations no range covers become a group of their own, named after
+ * themselves, which is how "System timers" and "Keypad sounder control" end up
+ * as their own headings rather than in a catch-all.
+ */
+const char *nx8_category(nx8_model_t model, int index);
+
+/** How many groups this panel's table defines. */
+int nx8_category_count(nx8_model_t model);
 
 /** True when this build carries tables for that family at all. */
 bool nx8_model_available(nx8_model_t model);
