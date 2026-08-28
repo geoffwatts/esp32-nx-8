@@ -276,7 +276,22 @@ has confirmed.
 ### Installer programming
 
 `*8` followed by the go-to-program code arrives as the ordinary `0xd0` message
-with function `0x01`. There is no separate programming protocol: the manual is
+with function `0x01`.
+
+**The code field is six digits, zero padded.** Three bytes, two digits per byte,
+low nibble first, so typing four digits transmits them followed by `00` -- which
+means a four-digit entry already covers the six-digit form of the same code. A
+keypad in four-digit mode windows the digits four at a time exactly as it does
+for a user code: typing five digits sends two separate attempts, not one.
+
+Entering program mode has **not** been achieved on the test panel. The message
+goes out correctly formed and the panel echoes it, but the keypad stays on its
+code prompt and never enters programming, with no error tone. Neither the
+factory default (`9713` / `971300`) nor the code the installer supplied is
+accepted. That is consistent with the code having been changed, and equally
+consistent with Location 21's local programming lockout, which the manual says
+"can only be activated via download" -- that is, remotely. The bus gives no way
+to tell those apart. There is no separate programming protocol: the manual is
 explicit that *"all modules connected to the NX-6V2 are programmed through the
 keypad"*, and the bus bears that out.
 

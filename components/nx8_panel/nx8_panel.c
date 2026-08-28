@@ -96,7 +96,17 @@ static bool s_first_status = true;
 
 /* Outgoing messages. The keypad address is filled in by nx8_panel_init(). */
 static uint8_t s_ack_poll[3] = {NX8_PANEL_ADDR, 0x44, 0x00};
-static uint8_t s_ack_pin[3] = {NX8_PANEL_ADDR, 0x40, 0x00};
+/*
+ * Two bytes, not three. Captured from a real keypad answering a 0x70 on a live
+ * NX-6v2: `08 40`, checksum 48 50. We sent a trailing 0x00 as well, which makes
+ * it a different message with a different checksum (48 98) -- copied by analogy
+ * from the poll acknowledgement, which genuinely is three bytes (`08 44 00`,
+ * checksum 4c a0, and that one matches the capture exactly).
+ *
+ * Harmless while unenrolled, because the panel never addresses a 0x70 to us.
+ * The moment it does, this is the difference between acknowledging and not.
+ */
+static uint8_t s_ack_pin[2] = {NX8_PANEL_ADDR, 0x40};
 static uint8_t s_cmd_stay[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01};
 static uint8_t s_cmd_away[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x02, 0x01};
 static uint8_t s_cmd_off[8] = {NX8_PANEL_ADDR, 0xd0, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01, 0, 0, 0};
