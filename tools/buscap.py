@@ -161,7 +161,11 @@ def main():
             con.cmd("secrets on")
             print("secrets ON -- codes will appear in clear")
 
-        print(con.cmd(f"trace {args.mode}").strip().splitlines()[-1])
+        reply = con.cmd(f"trace {args.mode}")
+        for line in reply.splitlines():
+            if line.startswith("trace"):
+                print(line.strip())
+                break
         print(f"tracing for {args.seconds}s -- press keys on the keypad now")
         time.sleep(args.seconds)
         con.cmd("trace off")
