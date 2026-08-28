@@ -97,6 +97,10 @@ void test_mid_transition_never_disarms_a_disarmed_panel(void);
 void test_mid_transition_does_not_undo_a_keypad_action(void);
 void test_mid_transition_still_respects_the_retry_limit(void);
 
+void test_idle_flushes_against_the_idle_level(void);
+void test_idle_with_nothing_in_flight_emits_nothing(void);
+void test_idle_is_polarity_independent(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -178,6 +182,10 @@ int main(void) {
     RUN_TEST(test_mid_transition_never_disarms_a_disarmed_panel);
     RUN_TEST(test_mid_transition_does_not_undo_a_keypad_action);
     RUN_TEST(test_mid_transition_still_respects_the_retry_limit);
+
+    RUN_TEST(test_idle_flushes_against_the_idle_level);
+    RUN_TEST(test_idle_with_nothing_in_flight_emits_nothing);
+    RUN_TEST(test_idle_is_polarity_independent);
 
     return UNITY_END();
 }

@@ -95,9 +95,21 @@ static bool rx_done_cb(rmt_channel_handle_t chan, const rmt_rx_done_event_data_t
 
     for (size_t i = 0; i < edata->num_symbols; i++) {
         rmt_symbol_word_t sym = edata->received_symbols[i];
-        nx8_decode_run(&s_decoder, sym.level0, sym.duration0);
-        nx8_decode_run(&s_decoder, sym.level1, sym.duration1);
+
+        /*
+         * A zero duration is padding, not a run. Its level field is whatever
+         * happened to be left in the word, so feeding it to the decoder flushed
+         * the symbol in flight against a bit the line never carried -- and with
+         * partial reception on, that padding can land at a chunk boundary in
+         * the middle of a message rather than only at the end of one.
+         */
+        if (sym.duration0) nx8_decode_run(&s_decoder, sym.level0, sym.duration0);
+        if (sym.duration1) nx8_decode_run(&s_decoder, sym.level1, sym.duration1);
     }
+
+    /* Reception genuinely ended: the line is back at bus idle, whatever the
+     * last symbol word happened to contain. */
+    if (edata->flags.is_last) nx8_decode_idle(&s_decoder);
     s_stats.framing_errors = s_decoder.framing_errors;
 
     /* With partial reception the driver reuses our buffer as soon as we

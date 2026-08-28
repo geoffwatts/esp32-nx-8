@@ -66,6 +66,12 @@ void nx8_decode_reset(nx8_decoder_t *decoder) {
     decoder->bits = 0;
 }
 
+void nx8_decode_idle(nx8_decoder_t *decoder) {
+    /* Idle is high by definition: the decoder sits in IDLE waiting for a low
+     * start bit. */
+    terminate(decoder, 1);
+}
+
 void nx8_decode_run(nx8_decoder_t *decoder, int level, uint32_t duration) {
     int bit = decoder->inverted ? !level : (level != 0);
 

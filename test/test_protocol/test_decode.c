@@ -160,3 +160,53 @@ void test_reset_drops_a_partial_symbol(void) {
     TEST_ASSERT_EQUAL_INT(1, g_count);
     TEST_ASSERT_EQUAL_HEX16(0x108, g_symbols[0]);
 }
+
+/*
+ * The RMT receive buffer pads unused halves of a symbol word with a zero
+ * duration, and the level field beside that padding means nothing. The receive
+ * path used to feed those in as real runs, so a symbol still in flight was
+ * flushed against a bit the line never carried. With partial reception enabled
+ * that padding can appear at a chunk boundary mid-message, not just at the end.
+ */
+void test_idle_flushes_against_the_idle_level(void) {
+    nx8_decoder_t d = make_decoder(false);
+
+    /* Start bit plus four zero data bits, then reception ends. */
+    nx8_decode_run(&d, 0, BIT_TICKS);
+    for (int i = 0; i < 4; i++) nx8_decode_run(&d, 0, BIT_TICKS);
+    nx8_decode_idle(&d);
+
+    /* The remaining data bits and the stop bit are all idle-high, so the symbol
+     * completes with its high bits set and no framing error. */
+    TEST_ASSERT_EQUAL_INT(1, g_count);
+    TEST_ASSERT_EQUAL_HEX16(0x1F0, g_symbols[0]);
+    TEST_ASSERT_EQUAL_UINT32(0, d.framing_errors);
+}
+
+/* Nothing in flight: ending reception is a no-op, not a spurious symbol. */
+void test_idle_with_nothing_in_flight_emits_nothing(void) {
+    nx8_decoder_t d = make_decoder(false);
+
+    nx8_decode_idle(&d);
+
+    TEST_ASSERT_EQUAL_INT(0, g_count);
+    TEST_ASSERT_EQUAL_UINT32(0, d.framing_errors);
+}
+
+/*
+ * Polarity is the decoder's business, not the caller's. Passing a raw wire
+ * level for the end of reception meant the caller had to know which level was
+ * idle; getting it wrong on an inverted bus turned every flush into a framing
+ * error.
+ */
+void test_idle_is_polarity_independent(void) {
+    for (int inverted = 0; inverted <= 1; inverted++) {
+        nx8_decoder_t d = make_decoder(inverted != 0);
+
+        nx8_decode_run(&d, inverted ? 1 : 0, BIT_TICKS); /* start bit */
+        nx8_decode_idle(&d);
+
+        TEST_ASSERT_EQUAL_INT(1, g_count);
+        TEST_ASSERT_EQUAL_UINT32(0, d.framing_errors);
+    }
+}

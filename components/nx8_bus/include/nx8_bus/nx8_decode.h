@@ -55,3 +55,18 @@ void nx8_decode_reset(nx8_decoder_t *decoder);
  *                 reception.
  */
 void nx8_decode_run(nx8_decoder_t *decoder, int level, uint32_t duration);
+
+/**
+ * @brief Report that reception has ended and the line is back at bus idle.
+ *
+ * Completes any symbol still in flight against the idle level, which is what a
+ * hardware UART does with a byte whose high bits run into idle.
+ *
+ * Prefer this to nx8_decode_run(d, level, 0) at the end of a transaction: the
+ * caller then does not have to work out which wire level counts as idle, and
+ * cannot pass a level it never actually observed. The RMT receive buffer pads
+ * with zero-duration entries whose level field is meaningless, and feeding one
+ * of those in as a real level flushed the symbol in flight against a bit the
+ * line never carried.
+ */
+void nx8_decode_idle(nx8_decoder_t *decoder);
