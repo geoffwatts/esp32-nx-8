@@ -314,7 +314,17 @@ static void parse_partition(void) {
             case NX8_ARM_DISARMED:
                 if (previous != NX8_ARM_UNKNOWN) evlog_add(EVLOG_DISARM, "by user %u", user);
                 break;
+            case NX8_ARM_ARMING:
+                /* Exit delay. This used to fall into `default` and record
+                 * nothing, so an arm was invisible unless it ran all the way
+                 * to armed -- exactly the case that needed explaining. */
+                evlog_add(EVLOG_ARM, "exit delay started (user %u)", user);
+                break;
+            case NX8_ARM_PENDING:
+                evlog_add(EVLOG_ALARM, "entry delay started");
+                break;
             default:
+                evlog_add(EVLOG_BUS, "state -> %s", nx8_arm_state_name(now));
                 break;
         }
     }
@@ -463,6 +473,9 @@ static void handle_status_message(void) {
             break;
         case 0x00: case 0x02: case 0x03: case 0x05: case 0x06:
         case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c:
+        /* 0x0d appears on a live NX-6v2 and is the same eight-byte shape;
+         * without this it fell to `default` and its payload was skipped. */
+        case 0x0d:
             if (read_payload(2, 8)) crc_ok(8);
             break;
         default:
@@ -668,6 +681,7 @@ static void nx8_send_task(void *arg) {
         xSemaphoreTake(s_acked, 0);
 
         s_diag.commands_sent++;
+        evlog_add(EVLOG_ARM, "TRANSMITTING target %d (attempt %d)", want, s_attempts);
         esp_err_t err = nx8_bus_send(cmd, cmd_len);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "target %d attempt %d failed to transmit: %s",
@@ -687,23 +701,59 @@ static void nx8_send_task(void *arg) {
 
 /* ------------------------------------------------------------- public API */
 
-static esp_err_t request_target(int target) {
+const char *nx8_source_name(nx8_source_t source) {
+    switch (source) {
+        case NX8_SRC_TOUCH:   return "touchscreen";
+        case NX8_SRC_MQTT:    return "home assistant";
+        case NX8_SRC_CONSOLE: return "console";
+        case NX8_SRC_STARTUP: return "startup";
+        default:              return "unknown";
+    }
+}
+
+static esp_err_t request_target(int target, nx8_source_t source) {
+    static const char *names[] = {"?", "arm away", "arm stay", "disarm"};
+    const char *what = (target >= 1 && target <= 3) ? names[target] : "?";
+
     ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "panel not initialised");
+
+    /* Arming during bring-up is far more likely to be spurious than wanted:
+     * the touch controller has just come up under the panel screen's buttons.
+     * Disarming is never blocked. */
+    if (target != NX8_TGT_OFF) {
+        int64_t up_ms = esp_timer_get_time() / 1000;
+        if (up_ms < NX8_ARM_GRACE_MS) {
+            ESP_LOGW(TAG, "refusing '%s' from %s: %lld ms into start-up",
+                     what, nx8_source_name(source), (long long)up_ms);
+            evlog_add(EVLOG_ERROR, "%s from %s refused (start-up)", what,
+                      nx8_source_name(source));
+            return ESP_ERR_NOT_FINISHED;
+        }
+    }
 
     /* Only ever move between disarmed and an armed mode, never between two
      * armed modes -- the panel will not accept that without a disarm first. */
-    if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) return ESP_ERR_INVALID_STATE;
-    if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) return ESP_ERR_INVALID_STATE;
-    if (target == NX8_TGT_OFF && !s_code_set) return ESP_ERR_NOT_ALLOWED;
-    if (target != NX8_TGT_OFF && !s_r2arm) return ESP_ERR_NOT_FINISHED;
+    esp_err_t reject = ESP_OK;
+    if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
+    else if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
+    else if (target == NX8_TGT_OFF && !s_code_set) reject = ESP_ERR_NOT_ALLOWED;
+    else if (target != NX8_TGT_OFF && !s_r2arm) reject = ESP_ERR_NOT_FINISHED;
+
+    if (reject != ESP_OK) {
+        evlog_add(EVLOG_ERROR, "%s from %s refused: %s", what, nx8_source_name(source),
+                  nx8_panel_error_text(reject));
+        return reject;
+    }
 
     s_new_target = target;
+    evlog_add(target == NX8_TGT_OFF ? EVLOG_DISARM : EVLOG_ARM, "%s from %s", what,
+              nx8_source_name(source));
     return ESP_OK;
 }
 
-esp_err_t nx8_panel_arm_away(void) { return request_target(NX8_TGT_AWAY); }
-esp_err_t nx8_panel_arm_stay(void) { return request_target(NX8_TGT_STAY); }
-esp_err_t nx8_panel_disarm(void) { return request_target(NX8_TGT_OFF); }
+esp_err_t nx8_panel_arm_away(nx8_source_t source) { return request_target(NX8_TGT_AWAY, source); }
+esp_err_t nx8_panel_arm_stay(nx8_source_t source) { return request_target(NX8_TGT_STAY, source); }
+esp_err_t nx8_panel_disarm(nx8_source_t source) { return request_target(NX8_TGT_OFF, source); }
 
 esp_err_t nx8_panel_set_code(const char *code) {
     size_t len = code ? strlen(code) : 0;

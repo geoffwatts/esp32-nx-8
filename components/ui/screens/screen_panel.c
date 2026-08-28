@@ -76,20 +76,55 @@ static void end_pending(void) {
     if (message_label) lv_label_set_text(message_label, "");
 }
 
-static void arm_away_cb(lv_event_t *e) {
-    esp_err_t err = nx8_panel_arm_away();
+static void do_arm(bool away) {
+    esp_err_t err = away ? nx8_panel_arm_away(NX8_SRC_TOUCH) : nx8_panel_arm_stay(NX8_SRC_TOUCH);
+
     if (err != ESP_OK) show_message(nx8_panel_error_text(err));
-    else begin_pending("Arming away");
+    else begin_pending(away ? "Arming away" : "Arming stay");
 }
 
-static void arm_stay_cb(lv_event_t *e) {
-    esp_err_t err = nx8_panel_arm_stay();
-    if (err != ESP_OK) show_message(nx8_panel_error_text(err));
-    else begin_pending("Arming stay");
+static void confirm_no_cb(lv_event_t *e) { lv_msgbox_close_async(lv_event_get_user_data(e)); }
+
+static void confirm_away_cb(lv_event_t *e) {
+    do_arm(true);
+    lv_msgbox_close_async(lv_event_get_user_data(e));
 }
+
+static void confirm_stay_cb(lv_event_t *e) {
+    do_arm(false);
+    lv_msgbox_close_async(lv_event_get_user_data(e));
+}
+
+/*
+ * Arming asks first.
+ *
+ * These buttons sit at the bottom of a screen that appears on its own at
+ * start-up, seconds after the touch controller initialises, and one tap used to
+ * arm the building. Disarming stays a single tap: making that harder is the
+ * dangerous direction.
+ */
+static void confirm_arm(bool away) {
+    lv_obj_t *box = lv_msgbox_create(NULL);
+
+    lv_msgbox_add_title(box, away ? "Arm away?" : "Arm stay?");
+    lv_msgbox_add_text(box, "The panel will start its exit delay.");
+
+    lv_obj_t *no = lv_msgbox_add_footer_button(box, "Cancel");
+    lv_obj_add_event_cb(no, confirm_no_cb, LV_EVENT_CLICKED, box);
+
+    lv_obj_t *yes = lv_msgbox_add_footer_button(box, away ? "Arm away" : "Arm stay");
+    lv_obj_set_style_bg_color(yes, UI_COL_ARMED, 0);
+    lv_obj_add_event_cb(yes, away ? confirm_away_cb : confirm_stay_cb, LV_EVENT_CLICKED, box);
+
+    lv_obj_center(box);
+}
+
+static void arm_away_cb(lv_event_t *e) { confirm_arm(true); }
+
+static void arm_stay_cb(lv_event_t *e) { confirm_arm(false); }
 
 static void disarm_cb(lv_event_t *e) {
-    esp_err_t err = nx8_panel_disarm();
+    esp_err_t err = nx8_panel_disarm(NX8_SRC_TOUCH);
     if (err == ESP_ERR_NOT_ALLOWED) {
         /* No code stored yet, so send the user somewhere useful. */
         ui_nav_show_code_setup();

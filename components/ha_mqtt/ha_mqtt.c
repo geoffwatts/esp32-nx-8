@@ -350,16 +350,24 @@ static void handle_command(const esp_mqtt_event_t *event) {
         return;
     }
 
+    /* Positive match on the alarm topic. Adding the OTA branch above replaced
+     * this check, which left anything that was not an OTA message falling
+     * through into arm/disarm parsing. */
+    if (!event->topic || event->topic_len != (int)strlen(s_cmd_topic) ||
+        strncmp(event->topic, s_cmd_topic, event->topic_len) != 0) {
+        return;
+    }
+
     if (len <= 0 || len >= (int)sizeof(cmd)) return;
     memcpy(cmd, payload, len);
     cmd[len] = '\0';
 
     if (!strcmp(cmd, "ARM_AWAY")) {
-        err = nx8_panel_arm_away();
+        err = nx8_panel_arm_away(NX8_SRC_MQTT);
     } else if (!strcmp(cmd, "ARM_HOME") || !strcmp(cmd, "ARM_NIGHT")) {
-        err = nx8_panel_arm_stay();
+        err = nx8_panel_arm_stay(NX8_SRC_MQTT);
     } else if (!strcmp(cmd, "DISARM")) {
-        err = nx8_panel_disarm();
+        err = nx8_panel_disarm(NX8_SRC_MQTT);
     } else {
         ESP_LOGW(TAG, "ignoring unknown command '%s'", cmd);
         return;

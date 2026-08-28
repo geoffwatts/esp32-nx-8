@@ -95,9 +95,24 @@ esp_err_t nx8_panel_set_code(const char *code);
 
 bool nx8_panel_has_code(void);
 
+/** Where a request came from, so the event log can say who armed the alarm. */
+typedef enum {
+    NX8_SRC_UNKNOWN = 0,
+    NX8_SRC_TOUCH,   /*!< a button on this device's screen */
+    NX8_SRC_MQTT,    /*!< Home Assistant, over the broker */
+    NX8_SRC_CONSOLE, /*!< the network console */
+    NX8_SRC_STARTUP, /*!< internal, during bring-up */
+} nx8_source_t;
+
+const char *nx8_source_name(nx8_source_t source);
+
 /**
  * @brief Queue an arm or disarm request; the send task issues it on the next
  *        free bus slot and retries until the panel acknowledges.
+ *
+ * Every call is recorded to the event log with its source, accepted or not.
+ * An alarm that arms itself must never again be something the logs cannot
+ * explain.
  *
  * @return ESP_OK                 request accepted
  *         ESP_ERR_INVALID_STATE  panel is already in that mode, or is armed and
@@ -105,9 +120,19 @@ bool nx8_panel_has_code(void);
  *         ESP_ERR_NOT_FINISHED   panel does not report "ready to arm"
  *         ESP_ERR_NOT_ALLOWED    disarm requested with no code stored
  */
-esp_err_t nx8_panel_arm_away(void);
-esp_err_t nx8_panel_arm_stay(void);
-esp_err_t nx8_panel_disarm(void);
+esp_err_t nx8_panel_arm_away(nx8_source_t source);
+esp_err_t nx8_panel_arm_stay(nx8_source_t source);
+esp_err_t nx8_panel_disarm(nx8_source_t source);
+
+/**
+ * @brief Refuse arming for this long after boot.
+ *
+ * Bring-up is when a spurious request is most likely: the touch controller has
+ * just initialised under the panel screen's buttons, and Home Assistant is
+ * discovering the entity. Disarming is never blocked -- refusing a disarm is
+ * the dangerous direction.
+ */
+#define NX8_ARM_GRACE_MS 30000
 
 /** Human-readable reason for a failed arm/disarm call, for the UI to show. */
 const char *nx8_panel_error_text(esp_err_t err);
