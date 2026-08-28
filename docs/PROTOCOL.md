@@ -361,6 +361,49 @@ at all. It gained nothing, and inferring programming mode from a read succeeding
 — which proves nothing, as the capture above shows — is what led to the exit key
 being sent when the panel was not in programming mode. That key is the Away key.
 
+### What a device on this bus can learn about codes — verified
+
+Worth stating precisely, because "can it read the codes" has two answers and the
+reassuring one is the less important.
+
+**The go-to-program code: yes, at rest, with no credential.** It lives in
+location 42 and reads like any other location, from any address, whether or not
+the panel has accepted a code:
+
+```
+08 a0 c8 | 00 2a               read location 42
+c0 e0 08 | 00 2a 00 05 60 00 … 500600
+```
+
+**User codes: not through this protocol.** They are not in the programming
+location space at all. The manual programs them through a separate keypad flow
+(`*5`, master code, user number, new code), and a read-only sweep of the
+undocumented range above the documented locations found nothing code-shaped —
+the panel answers valid locations only, and the one undocumented location that
+did answer (213) holds bytes whose nibbles exceed 9 and therefore cannot be a
+BCD-packed code.
+
+**But every code typed anywhere on the system crosses the bus in clear.** A
+keypad sends what was entered as a `0xd0`, and the panel echoes it back as a
+`0x70`:
+
+```
+08 d0 c0 | 00 01 21 19 00      a user code entered at a keypad: 1291
+c0 70    | ff …                the panel's reply
+```
+
+So a device on this wire does not need to read codes at rest. It waits. Every
+disarm, every arming with a code, every attempt to enter programming hands it
+another one, and it never has to transmit anything to collect them.
+
+That is the practical form of the property recorded above. Physical access to
+the bus is equivalent to installer access **and** to eventually knowing every
+code in use, without a credential and without being enrolled.
+
+It is also why this firmware redacts `0xd0`, `0x70` and `0x60` payloads from
+traces by default, and why lifting that (`secrets on`) is scoped to a single
+console session.
+
 ### Reading and writing a location — verified
 
 One message type carries all of it, `0x60`, with the address deciding direction
