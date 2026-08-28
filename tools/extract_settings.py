@@ -137,12 +137,19 @@ def build(model, manual, bits, numerics, descs):
     return sorted(rows)
 
 
+def guard(name):
+    return ("CONFIG_NX8_TABLE_NX8" if name.endswith("nx8")
+            else "CONFIG_NX8_TABLE_NX6V2")
+
+
 def emit(name, rows):
+    print("#if %s" % guard(name))
     print("static const nx8_setting_t %s[] = {" % name)
     for loc, seg, bit, lo, hi, sl, text in rows:
         text = text.replace("\\", "").replace('"', "'")
         print('    {%3d, %2d, %d, %3d, %3d, "%s", "%s"},' % (loc, seg, bit, lo, hi, sl, text))
     print("};")
+    print("#endif")
 
 
 if __name__ == "__main__":

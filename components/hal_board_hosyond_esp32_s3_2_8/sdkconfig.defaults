@@ -43,3 +43,9 @@ CONFIG_LV_FONT_MONTSERRAT_26=y
 # has, so raising the default alone changes nothing on a tree that has been
 # built before.
 CONFIG_NX8_LOG_RING_BYTES=32768
+
+# Programming tables are compiled per panel family. This project is developed
+# against an NX-6V2, so the original-family NX-8 tables are left out: they cost
+# ~28 KB and describe a different location map, which is of no use unless the
+# panel on the other end actually is one. Set this to y to put them back.
+CONFIG_NX8_TABLE_NX8=n

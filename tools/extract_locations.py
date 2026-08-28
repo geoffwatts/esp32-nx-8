@@ -83,13 +83,20 @@ def parse_nx6(text):
             for loc, (n, k) in shapes.items()}
 
 
+def guard(name):
+    """Which Kconfig option compiles this table in."""
+    return ("CONFIG_NX8_TABLE_NX8" if name.endswith("nx8")
+            else "CONFIG_NX8_TABLE_NX6V2")
+
 def emit(name, table):
+    print("#if %s" % guard(name))
     print("static const nx8_prog_desc_t %s[] = {" % name)
     for loc in sorted(table):
         nm, n, k = table[loc]
         nm = nm[:38]
         print('    {%3d, %2d, %d, "%s"},' % (loc, n, k, nm.replace('"', "'")))
     print("};")
+    print("#endif")
 
 
 def parse_bits(text, heading_re):
@@ -201,11 +208,13 @@ def bit_text(t):
 
 
 def emit_bits(name, bits):
+    print("#if %s" % guard(name))
     print("static const nx8_prog_bit_t %s[] = {" % name)
     for (loc, seg, bit) in sorted(bits):
         txt = bits[(loc, seg, bit)].replace('\\', '').replace('"', "'")
         print('    {%3d, %d, %d, "%s"},' % (loc, seg, bit, txt))
     print("};")
+    print("#endif")
 
 
 # Ranges the manuals describe as a pattern rather than location by location.
@@ -282,7 +291,9 @@ if __name__ == "__main__":
     # One copy, shared by every odd location in 110-169. Expanding it per
     # location would be thirty copies of the same forty strings.
     z = shared_zone_bits(t6)
+    print("#if CONFIG_NX8_TABLE_NX6V2")
     print("static const nx8_prog_bit_t s_bits_zone_type[] = {")
     for (seg, bit) in sorted(z):
         print('    {  0, %d, %d, "%s"},' % (seg, bit, z[(seg, bit)].replace('"', "'")))
     print("};")
+    print("#endif")

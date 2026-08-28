@@ -14,6 +14,7 @@
 
 #include "nx8_panel/nx8_prog_table.h"
 
+#if CONFIG_NX8_TABLE_NX6V2
 static const nx8_prog_desc_t s_desc_nx6v2[] = {
     {  0, 20, 2, "Phone 1"},
     {  1,  6, 2, "Phone 1 account code"},
@@ -158,7 +159,9 @@ static const nx8_prog_desc_t s_desc_nx6v2[] = {
     {169,  5, 0, "Zone type characteristics 169"},
     {206,  1, 0, "Auto disarm day selection"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX8
 static const nx8_prog_desc_t s_desc_nx8[] = {
     {  4,  2, 0, "Events Reported To Phone 1"},
     {  5,  1, 0, "Partitions Reported To Phone 1"},
@@ -266,7 +269,9 @@ static const nx8_prog_desc_t s_desc_nx8[] = {
     {148,  1, 2, "Zone Type 20 Alarm Event Code"},
     {149,  3, 0, "Zone Type 20 Characteristic Select"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX6V2
 static const nx8_prog_bit_t s_bits_nx6v2[] = {
     {  3, 2, 1, "The NX-6V2 will stop trying to communicate aft"},
     {  3, 2, 2, "The NX-6V2 will make the dial attempts in incr"},
@@ -521,7 +526,9 @@ static const nx8_prog_bit_t s_bits_nx6v2[] = {
     {206, 1, 7, "Saturday"},
     {206, 1, 8, "Reserved"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX8
 static const nx8_prog_bit_t s_bits_nx8[] = {
     {  4, 1, 1, "Alarms and Alarm Restores"},
     {  4, 1, 2, "Opening and Closings"},
@@ -700,7 +707,9 @@ static const nx8_prog_bit_t s_bits_nx8[] = {
     {111, 3, 7, "Restore reporting"},
     {111, 3, 8, "Listen-In. (See location 40, page 22)"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX6V2
 static const nx8_prog_bit_t s_bits_zone_type[] = {
     {  0, 1, 1, "Fire. On if this is a fire zone"},
     {  0, 1, 2, "24-hour. On for nonfire 24-hour zones"},
@@ -732,7 +741,9 @@ static const nx8_prog_bit_t s_bits_zone_type[] = {
     {  0, 4, 4, "zone to act as access entry point. Do not enab"},
     {  0, 4, 5, "zone to act as a door shunt switch"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX6V2
 static const nx8_setting_t s_set_nx6v2[] = {
     {  0,  1, 0,   0, 255, "phone-1", "Phone 1"},
     {  1,  1, 0,   0, 255, "1-account-code-segment-1", "Phone 1 account code segment 1"},
@@ -1401,7 +1412,9 @@ static const nx8_setting_t s_set_nx6v2[] = {
     {206,  1, 7,   0,   1, "saturday-3", "Saturday"},
     {206,  1, 8,   0,   1, "reserved-14", "Reserved"},
 };
+#endif
 
+#if CONFIG_NX8_TABLE_NX8
 static const nx8_setting_t s_set_nx8[] = {
     {  4,  1, 1,   0,   1, "alarms-alarm-restores", "Alarms and Alarm Restores"},
     {  4,  1, 2,   0,   1, "opening-closings", "Opening and Closings"},
@@ -1790,22 +1803,36 @@ static const nx8_setting_t s_set_nx8[] = {
     {149,  2, 0,   0, 255, "select-segment-2-19", "Zone Type 20 Characteristic Select segment 2"},
     {149,  3, 0,   0, 255, "select-segment-3-19", "Zone Type 20 Characteristic Select segment 3"},
 };
+#endif
 
+/*
+ * A family whose tables were not compiled in reports as empty rather than as
+ * an error: arming, zone status and raw location read/write do not need any of
+ * this, so a build without a table is still a working keypad -- it just cannot
+ * put names to what it reads.
+ */
 const nx8_prog_desc_t *nx8_prog_table(nx8_model_t model, int *count) {
+#if CONFIG_NX8_TABLE_NX8
     if (model == NX8_MODEL_NX8) {
         *count = (int)(sizeof(s_desc_nx8) / sizeof(s_desc_nx8[0]));
         return s_desc_nx8;
     }
-    *count = (int)(sizeof(s_desc_nx6v2) / sizeof(s_desc_nx6v2[0]));
-    return s_desc_nx6v2;
+#endif
+#if CONFIG_NX8_TABLE_NX6V2
+    if (model == NX8_MODEL_NX6V2) {
+        *count = (int)(sizeof(s_desc_nx6v2) / sizeof(s_desc_nx6v2[0]));
+        return s_desc_nx6v2;
+    }
+#endif
+    (void)model;
+    *count = 0;
+    return NULL;
 }
 
 const nx8_prog_desc_t *nx8_prog_describe(nx8_model_t model, uint8_t location) {
     int n;
     const nx8_prog_desc_t *t = nx8_prog_table(model, &n);
 
-    /* Ascending by construction, but small enough that a linear scan costs
-     * nothing and cannot go wrong if the generator's ordering ever changes. */
     for (int i = 0; i < n; i++) {
         if (t[i].location == location) return &t[i];
     }
@@ -1813,23 +1840,28 @@ const nx8_prog_desc_t *nx8_prog_describe(nx8_model_t model, uint8_t location) {
 }
 
 const char *nx8_prog_bit_name(nx8_model_t model, uint8_t location, int segment, int bit) {
-    const nx8_prog_bit_t *t;
-    int n;
+    const nx8_prog_bit_t *t = NULL;
+    int n = 0;
 
+#if CONFIG_NX8_TABLE_NX8
     if (model == NX8_MODEL_NX8) {
         t = s_bits_nx8;
         n = (int)(sizeof(s_bits_nx8) / sizeof(s_bits_nx8[0]));
-    } else {
+    }
+#endif
+#if CONFIG_NX8_TABLE_NX6V2
+    if (model == NX8_MODEL_NX6V2) {
         t = s_bits_nx6v2;
         n = (int)(sizeof(s_bits_nx6v2) / sizeof(s_bits_nx6v2[0]));
     }
-
+#endif
     for (int i = 0; i < n; i++) {
         if (t[i].location == location && t[i].segment == segment && t[i].bit == bit) {
             return t[i].name;
         }
     }
 
+#if CONFIG_NX8_TABLE_NX6V2
     /*
      * Zone type characteristics. The manual prints these five segments once and
      * says they apply to every odd location in 110-169, so they are stored once
@@ -1843,16 +1875,26 @@ const char *nx8_prog_bit_name(nx8_model_t model, uint8_t location, int segment, 
             }
         }
     }
+#endif
     return NULL;
 }
 
 const nx8_setting_t *nx8_settings(nx8_model_t model, int *count) {
+#if CONFIG_NX8_TABLE_NX8
     if (model == NX8_MODEL_NX8) {
         *count = (int)(sizeof(s_set_nx8) / sizeof(s_set_nx8[0]));
         return s_set_nx8;
     }
-    *count = (int)(sizeof(s_set_nx6v2) / sizeof(s_set_nx6v2[0]));
-    return s_set_nx6v2;
+#endif
+#if CONFIG_NX8_TABLE_NX6V2
+    if (model == NX8_MODEL_NX6V2) {
+        *count = (int)(sizeof(s_set_nx6v2) / sizeof(s_set_nx6v2[0]));
+        return s_set_nx6v2;
+    }
+#endif
+    (void)model;
+    *count = 0;
+    return NULL;
 }
 
 const nx8_setting_t *nx8_setting_find(nx8_model_t model, const char *name) {
@@ -1864,6 +1906,13 @@ const nx8_setting_t *nx8_setting_find(nx8_model_t model, const char *name) {
         if (!strcasecmp(t[i].name, name)) return &t[i];
     }
     return NULL;
+}
+
+/** True when this build carries tables for that family at all. */
+bool nx8_model_available(nx8_model_t model) {
+    int n;
+    nx8_prog_table(model, &n);
+    return n > 0;
 }
 
 const char *nx8_model_name(nx8_model_t model) {

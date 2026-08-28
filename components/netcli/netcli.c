@@ -607,9 +607,23 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             nx8_prog_table(model, &n);
             out("panel model %s  (%d documented locations)\r\n",
                 nx8_model_name(model), n);
-            out("change with: model nx-6v2 | nx-8\r\n");
+            if (!n) {
+                out("This build carries no tables for that family, so locations\r\n"
+                    "have no names and settings cannot be reached by name.\r\n"
+                    "Reading and writing them by number still works.\r\n");
+            }
+            out("compiled in:");
+            if (nx8_model_available(NX8_MODEL_NX6V2)) out(" NX-6V2");
+            if (nx8_model_available(NX8_MODEL_NX8)) out(" NX-8");
+            out("\r\n");
         } else if (!nx8_model_from_string(argv[1], &model)) {
             out("unknown model; use nx-6v2 or nx-8\r\n");
+        } else if (!nx8_model_available(model)) {
+            /* Selecting a family whose tables were left out of the build would
+             * silently turn every name and range into nothing. */
+            out("this build does not carry the %s tables.\r\n"
+                "Enable CONFIG_NX8_TABLE_%s and reflash.\r\n",
+                nx8_model_name(model), model == NX8_MODEL_NX8 ? "NX8" : "NX6V2");
         } else if (!settings_save_model((int)model)) {
             out("could not store the panel model\r\n");
         } else {

@@ -72,6 +72,9 @@ const nx8_setting_t *nx8_settings(nx8_model_t model, int *count);
 /** Look one up by slug, or NULL. */
 const nx8_setting_t *nx8_setting_find(nx8_model_t model, const char *name);
 
+/** True when this build carries tables for that family at all. */
+bool nx8_model_available(nx8_model_t model);
+
 /** "NX-6V2" or "NX-8". */
 const char *nx8_model_name(nx8_model_t model);
 
