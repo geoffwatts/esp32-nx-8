@@ -321,11 +321,21 @@ esp_err_t nx8_bus_init(const nx8_bus_config_t *config) {
          * low on a pin high needs no matrix inversion, and one that pulls it
          * low on a pin low does. */
         .flags.invert_out = !s_cfg.tx_inverted,
-        /* An open-drain interface must never be driven high: on a MOSFET level
-         * shifter that forward-biases the body diode into the bus. */
-        .flags.io_od_mode = s_cfg.tx_open_drain,
     };
     ESP_RETURN_ON_ERROR(rmt_new_tx_channel(&tx_chan_cfg, &s_tx_chan), TAG, "tx channel");
+
+    /*
+     * An open-drain interface must never be driven high: on a MOSFET level
+     * shifter that forward-biases the body diode into the bus.
+     *
+     * ESP-IDF 6 dropped rmt_tx_channel_config_t::io_od_mode, so set it on the
+     * pad ourselves. gpio_od_enable() only flips the open-drain bit and leaves
+     * the GPIO matrix routing the channel set up, which is what the driver used
+     * to do internally.
+     */
+    if (s_cfg.tx_open_drain) {
+        ESP_RETURN_ON_ERROR(gpio_od_enable(s_cfg.tx_gpio), TAG, "tx open drain");
+    }
 
     rmt_copy_encoder_config_t copy_cfg = {};
     ESP_RETURN_ON_ERROR(rmt_new_copy_encoder(&copy_cfg, &s_tx_encoder), TAG, "tx encoder");

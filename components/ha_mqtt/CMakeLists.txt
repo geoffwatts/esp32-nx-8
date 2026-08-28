@@ -5,7 +5,9 @@ idf_component_register(
           "include"
         REQUIRES
           mqtt
-          json
+          # cJSON left the IDF core tree in 6.0; the registry component
+          # registers itself as `cjson`, not `json`.
+          cjson
           nx8_panel
           ota
           esp_app_format

@@ -161,3 +161,63 @@ void test_reply_credits_only_the_most_recent_poll(void) {
     TEST_ASSERT_EQUAL(NX8_ADDR_ORPHANED, nx8_survey_state(&s, 0xc0));
     TEST_ASSERT_EQUAL(NX8_ADDR_TAKEN, nx8_survey_state(&s, 0xc8));
 }
+
+/* ------------------------------------------------- re-survey trigger */
+
+#define MIN (60LL * 1000000)
+#define UNPOLLED (10 * MIN)
+#define GAP (60 * MIN)
+
+/*
+ * The bug this exists to prevent: last_polled_us starts at zero, and a guard
+ * written as `if (last_polled && now - last_polled < window) return` treats
+ * "never polled yet" as "polled infinitely long ago". On real hardware that
+ * re-surveyed five seconds after every boot, which for an enrolled keypad
+ * means going deaf for the length of a survey and tripping the Service LED.
+ *
+ * The caller seeds last_polled_us with the boot time; these assert the
+ * predicate behaves for a device that has just started.
+ */
+void test_no_resurvey_just_after_boot(void) {
+    int64_t boot = 1000;
+    int64_t now = boot + 5 * 1000000; /* five seconds in */
+
+    TEST_ASSERT_FALSE(nx8_survey_due(now, boot, 0, true, true, UNPOLLED, GAP));
+}
+
+void test_resurvey_once_we_have_been_quiet_long_enough(void) {
+    int64_t boot = 1000;
+    int64_t now = boot + 11 * MIN;
+
+    TEST_ASSERT_TRUE(nx8_survey_due(now, boot, 0, true, true, UNPOLLED, GAP));
+}
+
+/* A silent bus is a panel that is off. Moving address then is the wrong answer. */
+void test_no_resurvey_when_the_bus_is_silent(void) {
+    int64_t now = 20 * MIN;
+
+    TEST_ASSERT_FALSE(nx8_survey_due(now, 1000, 0, false, true, UNPOLLED, GAP));
+}
+
+/* Nor when the panel is not supervising anyone else either. */
+void test_no_resurvey_when_no_other_keypad_is_polled(void) {
+    int64_t now = 20 * MIN;
+
+    TEST_ASSERT_FALSE(nx8_survey_due(now, 1000, 0, true, false, UNPOLLED, GAP));
+}
+
+void test_no_resurvey_while_still_being_polled(void) {
+    int64_t now = 20 * MIN;
+    int64_t polled_recently = now - 1 * MIN;
+
+    TEST_ASSERT_FALSE(nx8_survey_due(now, polled_recently, 0, true, true, UNPOLLED, GAP));
+}
+
+/* Never churn: one automatic survey per gap, however quiet things are. */
+void test_no_resurvey_twice_in_quick_succession(void) {
+    int64_t now = 30 * MIN;
+    int64_t surveyed_recently = now - 5 * MIN;
+
+    TEST_ASSERT_FALSE(nx8_survey_due(now, 1000, surveyed_recently, true, true, UNPOLLED, GAP));
+    TEST_ASSERT_TRUE(nx8_survey_due(now, 1000, now - 2 * GAP, true, true, UNPOLLED, GAP));
+}

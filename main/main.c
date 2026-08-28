@@ -15,6 +15,7 @@
 #include "esp_app_desc.h"
 #include "esp_core_dump.h"
 #include "esp_ota_ops.h"
+#include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 
@@ -31,6 +32,13 @@
 #include "wifi/wifi.h"
 
 static const char *TAG = "MAIN";
+
+/* How long an image gets to prove itself without a network before we keep it
+ * anyway. Long enough that anything badly broken has already crashed. */
+#define NX8_IMAGE_TRIAL_MS (5 * 60 * 1000)
+
+static volatile bool s_link_up;
+static bool s_image_on_trial;
 
 static const char *reset_reason_name(esp_reset_reason_t reason) {
     switch (reason) {
@@ -79,16 +87,43 @@ static void report_last_run(void) {
          * it against the ELF long after the fact. */
     }
 
-    /* A freshly OTA'd image must confirm itself or the bootloader rolls back
-     * to the previous one on the next boot. Reaching here means start-up got
-     * far enough to be worth keeping. */
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
-        ESP_LOGW(TAG, "new image booted; marking it valid");
-        esp_ota_mark_app_valid_cancel_rollback();
-        evlog_add(EVLOG_OTA, "update confirmed: %s", app ? app->version : "?");
+        ESP_LOGW(TAG, "running a new image on trial; it must prove itself");
+        s_image_on_trial = true;
+    }
+}
+
+/*
+ * Decide whether to keep a freshly installed image.
+ *
+ * An image that is never confirmed is rolled back by the bootloader on the next
+ * boot. The bar used to be "app_main started", which is far too low for a device
+ * reachable only over the network: a build that broke Wi-Fi would confirm itself
+ * and take remote access with it. The bar is now "the network came up", so a
+ * build that cannot be reached is undone by a power cycle.
+ *
+ * A genuinely offline but working device still keeps the image, after a wait
+ * long enough that a broken one would have crashed by now.
+ */
+static void confirm_image_if_proven(void) {
+    if (!s_image_on_trial) return;
+
+    const char *why;
+    if (s_link_up) {
+        why = "network up";
+    } else if (esp_timer_get_time() > (int64_t)NX8_IMAGE_TRIAL_MS * 1000) {
+        why = "ran without network long enough";
+    } else {
+        return;
+    }
+
+    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        s_image_on_trial = false;
+        ESP_LOGW(TAG, "image confirmed (%s)", why);
+        evlog_add(EVLOG_OTA, "update confirmed: %s (%s)", ota_running_version(), why);
     }
 }
 
@@ -119,8 +154,6 @@ static esp_err_t start_panel(void) {
     }
     return ESP_OK;
 }
-
-static volatile bool s_link_up;
 
 /*
  * Runs on the system event task, whose whole stack is
@@ -248,6 +281,7 @@ void app_main(void) {
     while (1) {
         start_mqtt_if_ready();
         start_console_if_ready();
+        confirm_image_if_proven();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

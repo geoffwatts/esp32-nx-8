@@ -64,3 +64,18 @@ uint8_t nx8_survey_choose(const nx8_survey_t *survey, uint8_t preferred) {
     }
     return 0;
 }
+
+bool nx8_survey_due(int64_t now_us, int64_t last_polled_us, int64_t last_survey_us,
+                    bool bus_alive, bool others_polled, int64_t unpolled_us,
+                    int64_t resurvey_gap_us) {
+    /* A quiet bus is a panel that is off, not a keypad that has been dropped. */
+    if (!bus_alive || !others_polled) return false;
+
+    /* Note the absence of a zero check here. The caller seeds last_polled_us
+     * with the boot time; treating zero as "long ago" is what made a device
+     * re-survey five seconds after every restart. */
+    if (now_us - last_polled_us < unpolled_us) return false;
+
+    if (last_survey_us && now_us - last_survey_us < resurvey_gap_us) return false;
+    return true;
+}

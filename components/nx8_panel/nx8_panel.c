@@ -645,11 +645,11 @@ static void survey_tick(void) {
         if (nx8_addr_from_index(i) == s_cfg.keypad_addr) continue;
         if (s_survey.polls[i]) others_polled = true;
     }
-    if (!others_polled) return;
 
-    if (s_last_polled_us && now - s_last_polled_us < NX8_UNPOLLED_US) return;
-    if (s_last_survey_us && now - s_last_survey_us < NX8_RESURVEY_GAP_US) return;
-
+    if (!nx8_survey_due(now, s_last_polled_us, s_last_survey_us, bus_alive, others_polled,
+                        NX8_UNPOLLED_US, NX8_RESURVEY_GAP_US)) {
+        return;
+    }
     survey_start("panel stopped polling us");
 }
 
@@ -987,6 +987,7 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     }
     set_keypad_addr(s_cfg.keypad_addr);
     nx8_survey_reset(&s_survey);
+    s_last_polled_us = esp_timer_get_time();
 
     s_mutex = xSemaphoreCreateMutex();
     s_cmd_mutex = xSemaphoreCreateMutex();

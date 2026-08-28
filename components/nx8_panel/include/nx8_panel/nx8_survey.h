@@ -68,3 +68,20 @@ nx8_addr_state_t nx8_survey_state(const nx8_survey_t *survey, uint8_t addr);
  * @return the address to use, or 0 if every slot is taken
  */
 uint8_t nx8_survey_choose(const nx8_survey_t *survey, uint8_t preferred);
+
+/**
+ * @brief Whether to go looking for a new address because ours went quiet.
+ *
+ * Only true when the panel is demonstrably still supervising somebody else. A
+ * silent bus means the panel is off or unplugged, and moving address in
+ * response to that is exactly the wrong answer.
+ *
+ * @param last_polled_us when the panel last polled us. **Seed this with the
+ *        boot time, never zero** -- "never polled yet" must not read as "polled
+ *        infinitely long ago", or a device re-surveys the moment it starts and
+ *        goes deaf for the length of a survey.
+ * @param last_survey_us when a survey last finished, or 0 if never
+ */
+bool nx8_survey_due(int64_t now_us, int64_t last_polled_us, int64_t last_survey_us,
+                    bool bus_alive, bool others_polled, int64_t unpolled_us,
+                    int64_t resurvey_gap_us);

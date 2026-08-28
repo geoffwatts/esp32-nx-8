@@ -74,6 +74,12 @@ void test_does_not_steal_someone_elses_orphaned_address(void);
 void test_moves_when_our_address_was_taken_over(void);
 void test_reports_no_address_when_the_bus_is_full(void);
 void test_reply_credits_only_the_most_recent_poll(void);
+void test_no_resurvey_just_after_boot(void);
+void test_resurvey_once_we_have_been_quiet_long_enough(void);
+void test_no_resurvey_when_the_bus_is_silent(void);
+void test_no_resurvey_when_no_other_keypad_is_polled(void);
+void test_no_resurvey_while_still_being_polled(void);
+void test_no_resurvey_twice_in_quick_succession(void);
 
 int main(void) {
     UNITY_BEGIN();
@@ -134,6 +140,12 @@ int main(void) {
     RUN_TEST(test_moves_when_our_address_was_taken_over);
     RUN_TEST(test_reports_no_address_when_the_bus_is_full);
     RUN_TEST(test_reply_credits_only_the_most_recent_poll);
+    RUN_TEST(test_no_resurvey_just_after_boot);
+    RUN_TEST(test_resurvey_once_we_have_been_quiet_long_enough);
+    RUN_TEST(test_no_resurvey_when_the_bus_is_silent);
+    RUN_TEST(test_no_resurvey_when_no_other_keypad_is_polled);
+    RUN_TEST(test_no_resurvey_while_still_being_polled);
+    RUN_TEST(test_no_resurvey_twice_in_quick_succession);
 
     return UNITY_END();
 }

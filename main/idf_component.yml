@@ -9,3 +9,10 @@
 dependencies:
   espressif/esp_lvgl_port: "2.7.0"
   lvgl/lvgl: "9.4.0"
+
+  # ESP-IDF 6.0 moved these out of the core tree into the component registry.
+  # components/mqtt and components/json still exist in the IDF checkout but are
+  # empty shells, so a build against 6.x fails to resolve them until they are
+  # requested here.
+  espressif/mqtt: "1.1.0"
+  espressif/cjson: "1.7.19"
