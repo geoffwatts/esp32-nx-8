@@ -105,6 +105,16 @@ void test_location_data_is_hidden_but_its_identity_is_not(void);
 void test_a_read_request_is_printed_whole(void);
 void test_the_program_code_in_a_location_window_is_hidden(void);
 
+void test_parses_a_feature_selection_location(void);
+void test_parses_a_numeric_location(void);
+void test_rejects_a_truncated_reply(void);
+void test_builds_the_captured_read_request(void);
+void test_builds_the_captured_write(void);
+void test_a_write_preserves_the_spillover_tail(void);
+void test_refuses_to_edit_the_neighbours(void);
+void test_segment_bounds_follow_the_location(void);
+void test_an_unedited_round_trip_is_byte_identical(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -182,6 +192,16 @@ int main(void) {
     RUN_TEST(test_location_data_is_hidden_but_its_identity_is_not);
     RUN_TEST(test_a_read_request_is_printed_whole);
     RUN_TEST(test_the_program_code_in_a_location_window_is_hidden);
+
+    RUN_TEST(test_parses_a_feature_selection_location);
+    RUN_TEST(test_parses_a_numeric_location);
+    RUN_TEST(test_rejects_a_truncated_reply);
+    RUN_TEST(test_builds_the_captured_read_request);
+    RUN_TEST(test_builds_the_captured_write);
+    RUN_TEST(test_a_write_preserves_the_spillover_tail);
+    RUN_TEST(test_refuses_to_edit_the_neighbours);
+    RUN_TEST(test_segment_bounds_follow_the_location);
+    RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);

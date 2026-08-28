@@ -141,3 +141,66 @@ static inline uint8_t nx8_base_type(uint8_t type) { return (uint8_t)(type & 0x7f
  * Writes a half-open index range [from, to); an empty range means print all.
  */
 void nx8_trace_hide_range(uint8_t type, int *from, int *to);
+
+/* ------------------------------------------------- installer programming */
+
+/** Data bytes a location reply carries. The panel always sends eight. */
+#define NX8_PROG_WINDOW 8
+
+/** Message flags, in the byte after the type and source. */
+#define NX8_PROG_READ  0x00 /*!< a read request, and the reply to one */
+#define NX8_PROG_WRITE 0x20 /*!< store this window */
+#define NX8_PROG_CONT  0x40 /*!< segments 9 and up of a longer location */
+
+/** How a location's segments are interpreted. */
+typedef enum {
+    NX8_PROG_FEATURE = 0, /*!< eight on/off bits per segment */
+    NX8_PROG_NUMERIC = 2, /*!< one number per segment */
+} nx8_prog_type_t;
+
+typedef struct {
+    uint8_t module;
+    uint8_t location;
+    uint8_t flags;
+    nx8_prog_type_t type;
+    int segments; /*!< how many of the window bytes belong to this location */
+    uint8_t data[NX8_PROG_WINDOW];
+} nx8_prog_location_t;
+
+/**
+ * Decode a location reply, starting at its flags byte.
+ *
+ * @param payload  message body after address, type and source
+ * @param len      bytes available
+ * @return true if the payload was long enough to decode.
+ */
+bool nx8_prog_parse(const uint8_t *payload, int len, nx8_prog_location_t *out);
+
+/**
+ * Build the body of a read request: flags, then the location.
+ *
+ * @return bytes written to @p out, which must have room for two.
+ */
+int nx8_prog_build_read(uint8_t module, uint8_t location, uint8_t *out);
+
+/**
+ * Build the body of a write, from a location that was just read.
+ *
+ * The panel returns eight bytes starting at the location's own data, so the
+ * tail belongs to whatever follows it in memory -- and a write stores the whole
+ * window. The window handed back here therefore has to be one that was read
+ * moments ago, modified in place: writing a stale one silently overwrites the
+ * neighbouring locations, and location 42 is the go-to-program code.
+ *
+ * @return bytes written, or -1 if the location is not one that was read.
+ */
+int nx8_prog_build_write(const nx8_prog_location_t *loc, uint8_t *out);
+
+/**
+ * Set one segment in a window read from the panel.
+ *
+ * @param segment  zero-based, and must be within the location's own segments
+ *                 rather than the spill-over tail.
+ * @return false if the segment is outside this location.
+ */
+bool nx8_prog_set_segment(nx8_prog_location_t *loc, int segment, uint8_t value);

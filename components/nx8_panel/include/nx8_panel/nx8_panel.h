@@ -230,3 +230,39 @@ typedef struct {
 
 void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
 
+
+/* ------------------------------------------------- installer programming */
+
+/**
+ * Ask the panel to enter installer programming.
+ *
+ * @param code  the go-to-program code, four or six digits. Not stored: it is
+ *              packed into the message and the caller's copy is the only one.
+ */
+esp_err_t nx8_prog_enter(const char *code);
+
+/** Leave installer programming (the Exit key, twice). */
+esp_err_t nx8_prog_exit(void);
+
+/**
+ * Read one programming location.
+ *
+ * The panel replies with eight bytes starting at the location's own data, so
+ * @p out carries the neighbouring locations in its tail as well; see
+ * nx8_prog_build_write() for why that matters on the way back.
+ *
+ * Requires the panel to be in programming mode, and requires the panel to be
+ * answering this device -- unlike arming, which is fire-and-forget, a read is
+ * worthless without the reply.
+ */
+esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *out);
+
+/**
+ * Change one segment of a location.
+ *
+ * Re-reads the location first and edits the window in place, because a write
+ * stores all eight bytes and the tail belongs to the locations that follow.
+ * Then reads it back and fails unless the value took, since a panel that
+ * ignores a write is otherwise indistinguishable from one that accepted it.
+ */
+esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t value);

@@ -93,6 +93,10 @@ static void cmd_help(bool authed) {
     out("  tz <posix>          set timezone, e.g. EST5EDT,M3.2.0,M11.1.0\r\n");
     out("  secrets on|off      show user codes in the bus trace, in clear;\r\n");
     out("                      resets to off when you disconnect\r\n");
+    out("  enable <code>       installer programming; the code is not stored\r\n");
+    out("  disable             leave programming mode\r\n");
+    out("  prog read <loc>     show a programming location\r\n");
+    out("  prog set <loc> <seg> <val>   change one segment, then verify it\r\n");
     out("  reboot\r\n");
     out("  quit\r\n");
     out("\r\nArming, disarming and the alarm code are deliberately not available\r\n");
@@ -242,7 +246,8 @@ static bool check_password(const char *given) {
 
 /* ---------------------------------------------------------------- session */
 
-static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit) {
+static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit,
+                        bool *prog) {
     char *argv[MAX_ARGS] = {0};
     int argc = 0;
 
@@ -301,6 +306,76 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
     } else if (!*authed) {
         /* Everything past this point changes configuration. */
         out("'%s' needs a login first\r\n", cmd);
+    } else if (!strcmp(cmd, "enable")) {
+        if (argc < 2) {
+            out("usage: enable <go-to-program code>\r\n"
+                "The code is not stored anywhere; it is packed into the message\r\n"
+                "and forgotten. Leave with 'disable'.\r\n");
+        } else {
+            esp_err_t err = nx8_prog_enter(argv[1]);
+            if (err != ESP_OK) {
+                out("could not request programming mode: %s\r\n", esp_err_to_name(err));
+            } else {
+                *prog = true;
+                out("programming mode requested. The panel does not report\r\n"
+                    "acceptance here -- try 'prog read 23' to find out.\r\n");
+            }
+        }
+    } else if (!strcmp(cmd, "disable")) {
+        nx8_prog_exit();
+        *prog = false;
+        out("left programming mode\r\n");
+    } else if (!strcmp(cmd, "prog")) {
+        if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set"))) {
+            out("usage: prog read <location>\r\n"
+                "       prog set <location> <segment> <value>\r\n"
+                "Segments are 1-based, as the manual numbers them.\r\n");
+        } else if (!*prog) {
+            out("not in programming mode -- use 'enable <code>' first\r\n");
+        } else if (!strcmp(argv[1], "read")) {
+            nx8_prog_location_t loc;
+            int n = atoi(argv[2]);
+            esp_err_t err = nx8_prog_read(0, (uint8_t)n, &loc);
+            if (err != ESP_OK) {
+                out("read failed: %s\r\n", esp_err_to_name(err));
+                if (err == ESP_ERR_TIMEOUT) {
+                    out("The panel did not answer. It only replies to a keypad it\r\n"
+                        "polls, so this needs us enrolled -- 'status' shows whether\r\n"
+                        "we are being polled.\r\n");
+                }
+            } else {
+                out("location %u  %s  %d segment%s\r\n", loc.location,
+                    loc.type == NX8_PROG_NUMERIC ? "numerical" : "feature bits",
+                    loc.segments, loc.segments == 1 ? "" : "s");
+                for (int i = 0; i < loc.segments; i++) {
+                    out("  segment %-2d = %3u  0x%02x\r\n", i + 1, loc.data[i], loc.data[i]);
+                }
+                out("  (tail, belonging to the locations after this one:");
+                for (int i = loc.segments; i < NX8_PROG_WINDOW; i++) out(" %02x", loc.data[i]);
+                out(")\r\n");
+            }
+        } else {
+            int n = atoi(argv[2]);
+            int seg = argc > 3 ? atoi(argv[3]) : 0;
+            int val = argc > 4 ? atoi(argv[4]) : -1;
+
+            if (argc < 5 || val < 0 || val > 255 || seg < 1) {
+                out("usage: prog set <location> <segment> <value>\r\n");
+            } else if (n == 42 || n == 43) {
+                /* The credential that gates all of this. Losing it means the
+                 * panel cannot be programmed again from the keypad at all. */
+                out("refusing: locations 42 and 43 are the go-to-program code and\r\n"
+                    "its authorisation. Getting those wrong locks you out of your\r\n"
+                    "own panel with no keypad-side recovery. Change them at the\r\n"
+                    "keypad, where you can see what you are doing.\r\n");
+            } else {
+                esp_err_t err = nx8_prog_set(0, (uint8_t)n, seg - 1, (uint8_t)val);
+                out(err == ESP_OK ? "location %u segment %d = %u, verified\r\n"
+                                  : "write failed: location %u segment %d (%s)\r\n",
+                    n, seg, err == ESP_OK ? (unsigned)val : 0u);
+                if (err != ESP_OK) out("  %s\r\n", esp_err_to_name(err));
+            }
+        }
     } else if (!strcmp(cmd, "secrets")) {
         if (argc < 2) {
             out("secrets are %s\r\n", nx8_panel_trace_secrets() ? "SHOWN" : "hidden");
@@ -365,6 +440,7 @@ static void serve_client(void) {
     size_t len = 0;
     bool authed = false;
     bool quit = false;
+    bool prog = false;
     int auth_failures = 0;
 
     cmd_help(false);
@@ -385,7 +461,7 @@ static void serve_client(void) {
             if (c == '\r') continue;
             if (c == '\n') {
                 line[len] = '\0';
-                handle_line(line, &authed, &auth_failures, &quit);
+                handle_line(line, &authed, &auth_failures, &quit, &prog);
                 len = 0;
                 if (!quit) out("> ");
             } else if (len < sizeof(line) - 1) {
@@ -417,6 +493,10 @@ static void netcli_task(void *arg) {
         s_client_fd = fd;
         serve_client();
         s_client_fd = -1;
+
+        /* Leaving the panel in programming mode because a socket dropped would
+         * be a poor way to find out the session ended. */
+        nx8_prog_exit();
 
         /* Revealing codes is a deliberate, supervised act. It does not outlive
          * the session that asked for it. */

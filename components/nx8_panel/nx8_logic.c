@@ -172,3 +172,55 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to) {
             break;
     }
 }
+
+/* ------------------------------------------------- installer programming */
+
+bool nx8_prog_parse(const uint8_t *payload, int len, nx8_prog_location_t *out) {
+    /* flags, location, descriptor, then the window. */
+    if (len < 3 + NX8_PROG_WINDOW) return false;
+
+    out->flags = payload[0];
+    out->module = (uint8_t)(payload[0] & 0x1f);
+    out->location = payload[1];
+
+    /*
+     * Descriptor byte: segment count minus one in the low nibble, data type in
+     * the high one. Checked against the manual's own wording for every location
+     * read so far -- location 23 comes back 0x04 and is described as "five
+     * segments of feature selection data".
+     */
+    out->type = (nx8_prog_type_t)(payload[2] >> 4);
+    out->segments = (payload[2] & 0x0f) + 1;
+
+    for (int i = 0; i < NX8_PROG_WINDOW; i++) out->data[i] = payload[3 + i];
+    return true;
+}
+
+int nx8_prog_build_read(uint8_t module, uint8_t location, uint8_t *out) {
+    out[0] = (uint8_t)(NX8_PROG_READ | (module & 0x1f));
+    out[1] = location;
+    return 2;
+}
+
+int nx8_prog_build_write(const nx8_prog_location_t *loc, uint8_t *out) {
+    if (loc->segments <= 0) return -1;
+
+    out[0] = (uint8_t)(NX8_PROG_WRITE | (loc->module & 0x1f));
+    out[1] = loc->location;
+    out[2] = (uint8_t)(((uint8_t)loc->type << 4) | ((loc->segments - 1) & 0x0f));
+    for (int i = 0; i < NX8_PROG_WINDOW; i++) out[3 + i] = loc->data[i];
+    return 3 + NX8_PROG_WINDOW;
+}
+
+bool nx8_prog_set_segment(nx8_prog_location_t *loc, int segment, uint8_t value) {
+    /*
+     * Only this location's own segments. The rest of the window belongs to the
+     * locations that follow, and although a write does store them, changing one
+     * here would be editing a neighbour by accident.
+     */
+    if (segment < 0 || segment >= loc->segments) return false;
+    if (segment >= NX8_PROG_WINDOW) return false;
+
+    loc->data[segment] = value;
+    return true;
+}
