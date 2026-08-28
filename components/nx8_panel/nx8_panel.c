@@ -543,51 +543,60 @@ static bool crc_ok(int len) {
     return false;
 }
 
-static void handle_status_message(void) {
+/*
+ * Decode a panel broadcast.
+ *
+ * @return true only if the whole message, CRC included, was consumed. That is
+ *         the one condition under which the bus is known to be idle -- see the
+ *         send window at the call site.
+ */
+static bool handle_status_message(void) {
+    bool clean = false;
+
     /* parse_zones()/parse_partition() and the lengths below all assume the
      * payload starts at s_msg[2]. The panel has never been seen to broadcast
      * status in long form; if it ever does, skip it rather than misparse it. */
     if (s_hdr_len != 2) {
         trace_note("  (long-form status, skipped)");
-        return;
+        return false;
     }
 
     switch (s_msg[1]) {
         case 0x04: /* triggered zones */
             trace_note("  zones");
-            if (read_payload(2, 8) && crc_ok(8)) parse_zones();
+            if (read_payload(2, 8) && crc_ok(8)) { parse_zones(); clean = true; }
             break;
         case 0x07: /* bypassed zones */
             trace_note("  bypass");
-            if (read_payload(2, 8) && crc_ok(8)) parse_bypass();
+            if (read_payload(2, 8) && crc_ok(8)) { parse_bypass(); clean = true; }
             break;
         case 0x18: /* partition status */
             trace_note("  partition");
             if (!read_payload(2, 10)) break;
             if (s_msg[2] == 0) {
-                if (crc_ok(10)) parse_partition();
+                if (crc_ok(10)) { parse_partition(); clean = true; }
             } else {
-                read_payload(10, 12); /* another partition; drop its CRC */
+                clean = read_payload(10, 12); /* another partition; drop its CRC */
             }
             break;
         case 0x01:
-            if (read_payload(2, 12)) crc_ok(12);
+            if (read_payload(2, 12)) clean = crc_ok(12);
             break;
         case 0x00: case 0x02: case 0x03: case 0x05: case 0x06:
         case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c:
         /* 0x0d appears on a live NX-6v2 and is the same eight-byte shape;
          * without this it fell to `default` and its payload was skipped. */
         case 0x0d:
-            if (read_payload(2, 8)) crc_ok(8);
+            if (read_payload(2, 8)) clean = crc_ok(8);
             break;
         default:
-            /* Unknown length: nothing to do but wait for the next start symbol. */
+            /* Unknown length: nothing to do but wait for the next start symbol.
+             * Note this leaves the payload unread, so the bus is emphatically
+             * NOT idle when we return. */
             break;
     }
 
-    /* Address zero is the panel's own broadcast slot; the bus is quiet right
-     * after it, which is when a keypad may speak. */
-    if (s_msg[0] == 0x00) xSemaphoreGive(s_send_ok);
+    return clean;
 }
 
 static void handle_message_for_us(void) {
@@ -816,7 +825,29 @@ static void nx8_receive_task(void *arg) {
         }
 
         if (s_msg[0] <= 0x07) {
-            handle_status_message();
+            bool clean = handle_status_message();
+
+            /*
+             * Address zero is the panel's own broadcast slot and the bus is
+             * quiet right after it, which is when a keypad may speak.
+             *
+             * Only when we actually reached the end of the message, though.
+             * This used to open the window on the address alone: a message that
+             * timed out mid-payload, failed its CRC, or had a type whose length
+             * we do not know left the payload unread and the window opened
+             * anyway. Worst of all is the pushback case, where read_payload()
+             * bailed because a *new* message had already begun -- there the
+             * window opened while the panel was mid-sentence to somebody else,
+             * and our reply would land on top of it.
+             */
+            if (s_msg[0] == 0x00) {
+                if (clean) {
+                    xSemaphoreGive(s_send_ok);
+                } else {
+                    s_diag.send_windows_skipped++;
+                    trace_note("  <- send window suppressed");
+                }
+            }
         } else if (s_msg[0] == s_cfg.keypad_addr && !s_surveying) {
             handle_message_for_us();
         } else {
@@ -967,7 +998,7 @@ static esp_err_t request_target(int target, nx8_source_t source) {
      * armed modes -- the panel will not accept that without a disarm first. */
     esp_err_t reject = ESP_OK;
     if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
-    else if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
+    else if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) reject = ESP_ERR_NOT_SUPPORTED;
     else if (target == NX8_TGT_OFF && !s_code_set) reject = ESP_ERR_NOT_ALLOWED;
     else if (target != NX8_TGT_OFF && !s_r2arm) reject = ESP_ERR_NOT_FINISHED;
 
@@ -1127,6 +1158,11 @@ const char *nx8_panel_error_text(esp_err_t err) {
     switch (err) {
         case ESP_OK:                 return "OK";
         case ESP_ERR_INVALID_STATE:  return "Disarm first";
+        /* Distinct from the above: ESP_ERR_INVALID_STATE also means "not
+         * initialised" and "no status decoded yet", so a disarm refused for the
+         * one reason that is not an error at all -- the panel is already
+         * disarmed -- used to come back as the nonsensical "Disarm first". */
+        case ESP_ERR_NOT_SUPPORTED:  return "Already disarmed";
         case ESP_ERR_NOT_FINISHED:   return "Not ready to arm";
         case ESP_ERR_NOT_ALLOWED:    return "No code stored";
         default:                     return esp_err_to_name(err);

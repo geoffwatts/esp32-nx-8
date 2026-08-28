@@ -169,6 +169,8 @@ static void cmd_stats(void) {
     out("messages %" PRIu32 "  crc_fail %" PRIu32 "  resync %" PRIu32 "  truncated %" PRIu32 "\r\n",
         panel.messages, panel.crc_failures, panel.resyncs, panel.timeouts);
     out("         long-form %" PRIu32 " (carried a source address)\r\n", panel.long_form);
+    out("         send windows skipped %" PRIu32 " (bus not known idle)\r\n",
+        panel.send_windows_skipped);
     out("polls    answered %" PRIu32 "  missed %" PRIu32 "\r\n",
         panel.poll_acks, panel.poll_ack_failures);
     out("commands sent %" PRIu32 "  given up %" PRIu32 "\r\n",

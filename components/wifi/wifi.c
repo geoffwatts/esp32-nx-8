@@ -11,7 +11,17 @@
 
 #include "storage/settings.h"
 
-#define ESP_WIFI_SCAN_AUTH_MODE_THRESHOLD   WIFI_AUTH_WPA2_PSK
+/*
+ * The weakest authentication we will associate with.
+ *
+ * This is a filter on what to join, not a security control -- the SSID and
+ * password are already chosen by the user. Pinned at WPA2_PSK it silently
+ * refused open and WEP networks: the association simply never completed and the
+ * screen sat on "connecting" with nothing in the log explaining why. A device
+ * that has to come up on whatever network it is put in front of, including a
+ * guest or hotspot SSID, cannot afford that.
+ */
+#define ESP_WIFI_SCAN_AUTH_MODE_THRESHOLD   WIFI_AUTH_OPEN
 
 /* The event group allows multiple bits for each event, but we only care about two events:
  * - we are connected to the AP with an IP

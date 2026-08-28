@@ -44,4 +44,3 @@ void ui_init(void) {
     nx8_panel_add_observer(on_panel_status, NULL);
 }
 
-void ui_loop(void) { lv_timer_handler(); }

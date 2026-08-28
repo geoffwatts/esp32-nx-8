@@ -216,7 +216,10 @@ typedef struct {
     uint32_t messages;          /*!< complete messages parsed */
     uint32_t crc_failures;
     /* Messages whose type had bit 7 set, i.e. carried a source address. */
-    uint32_t long_form;      /*!< decoded but the checksum did not match */
+    uint32_t long_form;
+    /* Transmit slots we declined to use because the preceding broadcast was
+     * not cleanly decoded, so the bus could not be assumed idle. */
+    uint32_t send_windows_skipped;      /*!< decoded but the checksum did not match */
     uint32_t resyncs;           /*!< a message start arrived mid-message */
     uint32_t timeouts;          /*!< a message stopped part-way through */
     uint32_t poll_acks;         /*!< supervision polls answered */
