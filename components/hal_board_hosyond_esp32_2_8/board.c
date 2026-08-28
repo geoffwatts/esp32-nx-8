@@ -124,7 +124,9 @@ static esp_err_t lcd_init(esp_lcd_panel_io_handle_t *lcd_io, esp_lcd_panel_handl
 
     const esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = LCD_RESET,
-        .color_space = ESP_LCD_COLOR_SPACE_BGR,
+        /* ESP-IDF 6 removed the deprecated color_space field; rgb_ele_order
+         * has been its replacement since 5.x. */
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
         .bits_per_pixel = LCD_BITS_PIXEL,
     };
 

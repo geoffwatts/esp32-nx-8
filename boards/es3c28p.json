@@ -1,0 +1,29 @@
+{
+  "build": {
+    "extra_flags": "-DHOSYOND_ES3C28P",
+    "f_cpu": "240000000L",
+    "f_flash": "80000000L",
+    "flash_mode": "qio",
+    "mcu": "esp32s3"
+  },
+  "connectivity": [
+    "wifi",
+    "bluetooth"
+  ],
+  "debug": {
+    "openocd_board": "esp32s3.cfg"
+  },
+  "frameworks": [
+    "espidf"
+  ],
+  "name": "Hosyond ES3C28P / ES3N28P (2.8in ESP32-S3)",
+  "upload": {
+    "flash_size": "16MB",
+    "maximum_ram_size": 327680,
+    "maximum_size": 3145728,
+    "require_upload_port": true,
+    "speed": 460800
+  },
+  "url": "https://hosyond.com",
+  "vendor": "Hosyond"
+}

@@ -8,7 +8,12 @@ if(IDF_TARGET STREQUAL "esp32s3")
               esp_lcd
               esp_lvgl_port
               lvgl
-              driver
+              # ESP-IDF 6 finished splitting the monolithic `driver`
+              # component; name the pieces this board actually uses.
+              esp_driver_gpio
+              esp_driver_ledc
+              esp_driver_spi
+              esp_driver_i2c
               hal_api
             PRIV_REQUIRES
               esp_lcd_ili9341
