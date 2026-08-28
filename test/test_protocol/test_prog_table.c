@@ -215,3 +215,87 @@ void test_lookup_is_case_insensitive_and_safe(void) {
     TEST_ASSERT_NULL(nx8_setting_find(NX8_MODEL_NX6V2, "no-such-setting"));
     TEST_ASSERT_NULL(nx8_setting_find(NX8_MODEL_NX6V2, NULL));
 }
+
+/*
+ * The claim this file exists to keep honest: every location either manual
+ * documents is reachable by name, not merely by number.
+ *
+ * It was not, and the shortfall was invisible -- 42 of 54 NX-6V2 locations had
+ * named settings and nothing said so, because the twelve that did not were
+ * simply absent rather than wrong.
+ */
+void test_every_documented_location_has_a_setting(void) {
+    for (int m = 0; m <= 1; m++) {
+        int nd, ns;
+        const nx8_prog_desc_t *d = nx8_prog_table((nx8_model_t)m, &nd);
+        const nx8_setting_t *s = nx8_settings((nx8_model_t)m, &ns);
+
+        for (int i = 0; i < nd; i++) {
+            bool found = false;
+            for (int j = 0; j < ns && !found; j++) {
+                found = (s[j].location == d[i].location);
+            }
+            TEST_ASSERT_TRUE_MESSAGE(found, "a documented location has no setting");
+        }
+    }
+}
+
+/* And every setting must sit inside a location the panel will actually have,
+ * addressing a segment that location is documented to own. */
+void test_every_setting_fits_its_location(void) {
+    for (int m = 0; m <= 1; m++) {
+        int ns;
+        const nx8_setting_t *s = nx8_settings((nx8_model_t)m, &ns);
+
+        for (int i = 0; i < ns; i++) {
+            const nx8_prog_desc_t *d =
+                nx8_prog_describe((nx8_model_t)m, s[i].location);
+            if (!d) continue; /* settings may outrun the descriptor table */
+            TEST_ASSERT_TRUE(s[i].segment >= 1);
+            TEST_ASSERT_TRUE(s[i].segment <= d->segments);
+        }
+    }
+}
+
+/*
+ * Zone type characteristics, locations 111 to 169 odd. The manual prints the
+ * five segments once and applies them to all thirty, so the bit names are
+ * stored once -- but every one of those locations must still resolve them.
+ */
+void test_zone_type_bits_apply_across_the_whole_range(void) {
+    for (int loc = 111; loc <= 169; loc += 2) {
+        const char *fire = nx8_prog_bit_name(NX8_MODEL_NX6V2, (uint8_t)loc, 1, 1);
+        TEST_ASSERT_NOT_NULL(fire);
+        TEST_ASSERT_NOT_NULL(strstr(fire, "ire")); /* "Fire. On if this is a fire zone" */
+    }
+    /* Even locations in the range are a numerical event code, not bits. */
+    TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 112, 1, 1));
+    /* And the shared table must not leak outside its range. */
+    TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 171, 1, 1));
+}
+
+/* The ranges the manuals describe as a pattern rather than one at a time. */
+void test_pattern_described_ranges_are_present(void) {
+    for (int loc = 56; loc <= 83; loc++) {
+        TEST_ASSERT_NOT_NULL(nx8_prog_describe(NX8_MODEL_NX6V2, (uint8_t)loc));
+    }
+    const nx8_prog_desc_t *even = nx8_prog_describe(NX8_MODEL_NX6V2, 110);
+    const nx8_prog_desc_t *odd = nx8_prog_describe(NX8_MODEL_NX6V2, 111);
+    TEST_ASSERT_NOT_NULL(even);
+    TEST_ASSERT_NOT_NULL(odd);
+    TEST_ASSERT_EQUAL_UINT8(1, even->segments); /* one numerical event code */
+    TEST_ASSERT_EQUAL_UINT8(5, odd->segments);  /* five segments of attributes */
+    TEST_ASSERT_EQUAL_UINT8(2, even->type);
+    TEST_ASSERT_EQUAL_UINT8(0, odd->type);
+}
+
+/* Location 206's days of the week are printed as a multi-column table
+ * ("1 = Sunday   2 = Monday"), a shape that used to be skipped entirely. */
+void test_multi_column_bit_tables_are_read(void) {
+    const char *sun = nx8_prog_bit_name(NX8_MODEL_NX6V2, 206, 1, 1);
+    const char *sat = nx8_prog_bit_name(NX8_MODEL_NX6V2, 206, 1, 7);
+    TEST_ASSERT_NOT_NULL(sun);
+    TEST_ASSERT_NOT_NULL(sat);
+    TEST_ASSERT_EQUAL_STRING("Sunday", sun);
+    TEST_ASSERT_EQUAL_STRING("Saturday", sat);
+}

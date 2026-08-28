@@ -134,6 +134,12 @@ void test_bit_settings_resolve_to_the_right_bit(void);
 void test_setting_names_are_unique_and_findable(void);
 void test_lookup_is_case_insensitive_and_safe(void);
 
+void test_every_documented_location_has_a_setting(void);
+void test_every_setting_fits_its_location(void);
+void test_zone_type_bits_apply_across_the_whole_range(void);
+void test_pattern_described_ranges_are_present(void);
+void test_multi_column_bit_tables_are_read(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -238,6 +244,11 @@ int main(void) {
     RUN_TEST(test_bit_settings_resolve_to_the_right_bit);
     RUN_TEST(test_setting_names_are_unique_and_findable);
     RUN_TEST(test_lookup_is_case_insensitive_and_safe);
+    RUN_TEST(test_every_documented_location_has_a_setting);
+    RUN_TEST(test_every_setting_fits_its_location);
+    RUN_TEST(test_zone_type_bits_apply_across_the_whole_range);
+    RUN_TEST(test_pattern_described_ranges_are_present);
+    RUN_TEST(test_multi_column_bit_tables_are_read);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);

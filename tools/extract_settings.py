@@ -107,14 +107,33 @@ def numeric_segments(text, heading_re):
 def build(model, manual, bits, numerics, descs):
     used = set()
     rows = []
+    covered = set()
+
     for (loc, seg, bit) in sorted(bits):
         text = bits[(loc, seg, bit)]
         rows.append((loc, seg, bit, 0, 1, slug(text, used), text))
+        covered.add(loc)
     for (loc, seg) in sorted(numerics):
         if descs.get(loc) and descs[loc][2] != 2:
             continue  # the location is feature bits; this heading is not a value
         name, lo, hi = numerics[(loc, seg)]
         rows.append((loc, seg, 0, lo, hi, slug(name, used), name))
+        covered.add(loc)
+
+    # Anything the manual names as a location but never breaks down -- ranges
+    # described as a pattern, and the handful whose prose defeats the parser --
+    # still gets one entry per segment, so every documented location is
+    # reachable by name rather than only by number. Per-segment rather than
+    # per-bit: expanding every bit of every one of these would be thousands of
+    # near-identical strings, and `prog bit` edits individual bits anywhere.
+    for loc in sorted(descs):
+        if loc in covered:
+            continue
+        name, segs, kind = descs[loc]
+        for seg in range(1, segs + 1):
+            label = name if segs == 1 else "%s segment %d" % (name, seg)
+            rows.append((loc, seg, 0, 0, 255, slug(label, used), label[:44]))
+
     return sorted(rows)
 
 
@@ -131,13 +150,13 @@ if __name__ == "__main__":
     nx8_text = open("/tmp/nx8.txt", errors="replace").read()
 
     nx6 = build("nx6v2", nx6_text,
-                _loc.parse_bits_nx6(nx6_text),
+                _loc.parse_bits(nx6_text, r"(?m)^(?=Location \d+)"),
                 numeric_segments(nx6_text, r"(?m)^(?=Location \d+)"),
-                _loc.parse_nx6(nx6_text))
+                _loc.expand_ranges(_loc.RANGES_NX6V2, _loc.parse_nx6(nx6_text)))
     nx8 = build("nx8", nx8_text,
-                _loc.parse_bits_nx8(nx8_text),
+                _loc.parse_bits(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
                 numeric_segments(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
-                _loc.parse_nx8(nx8_text))
+                _loc.expand_ranges(_loc.RANGES_NX8, _loc.parse_nx8(nx8_text)))
 
     if "--stats" in sys.argv:
         for nm, rows in (("NX-6V2", nx6), ("NX-8", nx8)):

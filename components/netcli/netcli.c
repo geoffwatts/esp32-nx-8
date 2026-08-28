@@ -102,6 +102,7 @@ static void cmd_help(bool authed) {
     out("  config set <name> <on|off|number>\r\n");
     out("  prog read <loc>     show a programming location\r\n");
     out("  prog set <loc> <seg> <val>   change one segment, then verify it\r\n");
+    out("  prog bit <loc> <seg> <bit> on|off   change one bit\r\n");
     out("  reboot\r\n");
     out("  quit\r\n");
     out("\r\nArming, disarming and the alarm code are deliberately not available\r\n");
@@ -413,12 +414,50 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
         *prog = false;
         out("writes locked\r\n");
     } else if (!strcmp(cmd, "prog")) {
-        if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set"))) {
+        if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set") &&
+                         strcmp(argv[1], "bit"))) {
             out("usage: prog read <location>\r\n"
                 "       prog set <location> <segment> <value>\r\n"
-                "Segments are 1-based, as the manual numbers them.\r\n");
+                "       prog bit <location> <segment> <bit> on|off\r\n"
+                "Segments and bits are 1-based, as the manual numbers them.\r\n");
         } else if (!*prog && !strcmp(argv[1], "set")) {
             out("writes are locked -- 'unlock' first\r\n");
+        } else if (!strcmp(argv[1], "bit")) {
+            /*
+             * Bit-level editing for anything the named settings do not reach --
+             * the pattern-described ranges above all, where storing every bit
+             * of every location would be thousands of identical strings.
+             */
+            int n = atoi(argv[2]);
+            int seg = argc > 3 ? atoi(argv[3]) : 0;
+            int bit = argc > 4 ? atoi(argv[4]) : 0;
+            bool on = argc > 5 && (!strcasecmp(argv[5], "on") || !strcmp(argv[5], "1"));
+            nx8_prog_location_t loc;
+
+            if (argc < 6 || seg < 1 || bit < 1 || bit > 8) {
+                out("usage: prog bit <location> <segment> <bit 1-8> on|off\r\n");
+            } else if (!*prog) {
+                out("writes are locked -- 'unlock' first\r\n");
+            } else if (n == 42 || n == 43) {
+                out("refusing: locations 42 and 43 are the go-to-program code\r\n"
+                    "and its authorisation.\r\n");
+            } else if (nx8_prog_read(0, (uint8_t)n, &loc) != ESP_OK) {
+                out("could not read location %d\r\n", n);
+            } else if (seg > loc.segments) {
+                out("the panel says location %d has %d segment%s\r\n", n, loc.segments,
+                    loc.segments == 1 ? "" : "s");
+            } else {
+                uint8_t cur = loc.data[seg - 1];
+                uint8_t want = on ? (uint8_t)(cur | (1 << (bit - 1)))
+                                  : (uint8_t)(cur & ~(1 << (bit - 1)));
+                esp_err_t err = nx8_prog_set(0, (uint8_t)n, seg - 1, want);
+                if (err == ESP_OK) {
+                    out("location %d segment %d bit %d = %s  (0x%02x -> 0x%02x)\r\n",
+                        n, seg, bit, on ? "on" : "off", cur, want);
+                } else {
+                    out("failed: %s\r\n", esp_err_to_name(err));
+                }
+            }
         } else if (!strcmp(argv[1], "read")) {
             nx8_prog_location_t loc;
             int n = atoi(argv[2]);

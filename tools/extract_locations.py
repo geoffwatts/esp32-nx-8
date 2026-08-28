@@ -92,6 +92,54 @@ def emit(name, table):
     print("};")
 
 
+def parse_bits(text, heading_re):
+    """Both manuals, both bit-numbering styles.
+
+    Each numbers its bits under a Segment heading, but one writes
+    "1. On enables quick arm." and the other "1 = Alarms and Alarm Restores."
+    -- and the NX-6V2 uses both, the second in multi-column tables where one
+    line carries several bits ("1 = Sunday   2 = Monday   3 = Tuesday").
+
+    Split on singular "Location 24" only. Splitting on the plural as well takes
+    range headings such as "Locations 0 to 18 - Reporting" for a block belonging
+    to location 0, and everything under them is then filed against the wrong
+    location -- which reads as a successful extraction and is not.
+    """
+    out = {}
+    for block in re.split(heading_re, text):
+        m = re.match(r"\s*Location (\d+)(?!\d)(?!\s+to\b)", block, re.I)
+        if not m:
+            continue
+        loc = int(m.group(1))
+
+        # The last location in a manual has no following heading to stop at, so
+        # its block runs to end of file and swallows every appendix table after
+        # it. No location description is anywhere near this long.
+        block = block[:2500]
+
+        # Single-segment locations often list their bits with no "Segment 1"
+        # heading at all -- location 206's days of the week among them -- so
+        # start in segment 1 rather than discarding anything before a heading.
+        seg = 1
+        for line in block.splitlines():
+            sm = re.match(r"\s*Segment (\d+)\s*:?\s*(.*)$", line, re.I)
+            if sm:
+                seg = int(sm.group(1))
+                line = sm.group(2)
+            if seg is None:
+                continue
+            dm = re.match(r"\s*(\d+)[.,]\s*(.+?)\s*$", line)
+            if dm and 1 <= int(dm.group(1)) <= 8:
+                out.setdefault((loc, seg, int(dm.group(1))), bit_text(dm.group(2)))
+                continue
+            for em in re.finditer(r"(?<![\d.])([1-8])\s*=\s*([^=]+?)(?=\s{2,}[1-8]\s*=|$)",
+                                  line):
+                txt = em.group(2).strip()
+                if txt and not txt[0].isdigit():
+                    out.setdefault((loc, seg, int(em.group(1))), bit_text(txt))
+    return out
+
+
 def parse_bits_nx6(text):
     """NX-6V2: a "Segment N" heading, then "1. On enables quick arm." lines."""
     out = {}
@@ -119,7 +167,16 @@ def parse_bits_nx8(text):
         if not m:
             continue
         loc = int(m.group(1))
-        seg = None
+
+        # The last location in a manual has no following heading to stop at, so
+        # its block runs to end of file and swallows every appendix table after
+        # it. No location description is anywhere near this long.
+        block = block[:2500]
+
+        # Single-segment locations often list their bits with no "Segment 1"
+        # heading at all -- location 206's days of the week among them -- so
+        # start in segment 1 rather than discarding anything before a heading.
+        seg = 1
         for line in block.splitlines():
             sm = re.match(r"\s*Segment (\d+)\s*:?(.*)$", line)
             if sm:
@@ -151,9 +208,56 @@ def emit_bits(name, bits):
     print("};")
 
 
+# Ranges the manuals describe as a pattern rather than location by location.
+# Cited so each can be checked: a wrong shape here writes to the wrong segment.
+#
+#   (first, last, stride, segments, type, name)
+#
+# stride 2 walks every other location, which is how the NX-6V2 splits 110-169:
+# even locations hold one numerical alarm event code, odd ones five segments of
+# zone-type attribute bits.
+RANGES_NX6V2 = [
+    (56, 83, 1, 8, 2, "4+2 communicator code"),        # "eight segments of numerical data for each"
+    (110, 168, 2, 1, 2, "Zone type alarm event code"), # "Each even-numbered location has one segment"
+    (111, 169, 2, 5, 0, "Zone type characteristics"),  # "five segments of each of the locations"
+]
+RANGES_NX8 = []
+
+
+def expand_ranges(ranges, table):
+    """Add the pattern-described locations the prose form never names."""
+    for first, last, stride, segs, kind, name in ranges:
+        for loc in range(first, last + 1, stride):
+            table.setdefault(loc, ("%s %d" % (name, loc), segs, kind))
+    return table
+
+
+def shared_zone_bits(text):
+    """The five segments of zone-type attributes, shared by every odd location
+    in 110-169. The manual prints them once and says they apply to all."""
+    i = text.find("Fire. On if this is a fire zone")
+    if i < 0:
+        return {}
+    blk = text[max(0, i - 200):i + 2600]
+    out, seg = {}, 1
+    for line in blk.splitlines():
+        sm = re.match(r"^Segment (\d+)\s*$", line)
+        if sm:
+            seg = int(sm.group(1))
+            continue
+        if seg > 5:
+            break
+        bm = re.match(r"^\s*([1-8])\.\s*(.+?)\s*$", line)
+        if bm:
+            out.setdefault((seg, int(bm.group(1))), bit_text(bm.group(2)))
+    return out
+
+
 if __name__ == "__main__":
-    nx6 = parse_nx6(open("/tmp/nx6.txt", errors="replace").read())
-    nx8 = parse_nx8(open("/tmp/nx8.txt", errors="replace").read())
+    t6 = open("/tmp/nx6.txt", errors="replace").read()
+    t8 = open("/tmp/nx8.txt", errors="replace").read()
+    nx6 = expand_ranges(RANGES_NX6V2, parse_nx6(t6))
+    nx8 = expand_ranges(RANGES_NX8, parse_nx8(t8))
 
     if "--stats" in sys.argv:
         print("NX-6V2: %d locations" % len(nx6), file=sys.stderr)
@@ -171,6 +275,14 @@ if __name__ == "__main__":
     print()
     emit("s_desc_nx8", nx8)
     print()
-    emit_bits("s_bits_nx6v2", parse_bits_nx6(open("/tmp/nx6.txt", errors="replace").read()))
+    emit_bits("s_bits_nx6v2", parse_bits(t6, r"(?m)^(?=Location \d+)"))
     print()
-    emit_bits("s_bits_nx8", parse_bits_nx8(open("/tmp/nx8.txt", errors="replace").read()))
+    emit_bits("s_bits_nx8", parse_bits(t8, r"(?mi)^(?=\s*LOCATION \d+)"))
+    print()
+    # One copy, shared by every odd location in 110-169. Expanding it per
+    # location would be thirty copies of the same forty strings.
+    z = shared_zone_bits(t6)
+    print("static const nx8_prog_bit_t s_bits_zone_type[] = {")
+    for (seg, bit) in sorted(z):
+        print('    {  0, %d, %d, "%s"},' % (seg, bit, z[(seg, bit)].replace('"', "'")))
+    print("};")
