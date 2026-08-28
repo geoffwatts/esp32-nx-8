@@ -84,6 +84,14 @@ void ui_nav_dispatch_status(const nx8_panel_status_t *status) {
     if (locked) lvgl_port_unlock();
 }
 
+void ui_nav_post(void (*fn)(void *), void *arg) {
+    bool locked = lvgl_port_lock(0);
+    if (lv_async_call(fn, arg) != LV_RESULT_OK) {
+        ESP_LOGE(TAG, "out of memory queueing work onto the LVGL task");
+    }
+    if (locked) lvgl_port_unlock();
+}
+
 void ui_nav_init(void) { current_screen = NULL; }
 
 void ui_nav_show_boot(void) { screen_switch(&screen_boot, NULL); }

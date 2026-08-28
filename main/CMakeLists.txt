@@ -11,6 +11,7 @@ idf_component_register(
           esp_lvgl_port
           lvgl
           storage
+          nvs_flash
           ui
           wifi
           nx8_panel

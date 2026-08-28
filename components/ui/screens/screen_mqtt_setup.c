@@ -57,7 +57,10 @@ static void save_cb(lv_event_t *e) {
         return;
     }
 
-    settings_save_mqtt(uri, lv_textarea_get_text(ta_user), lv_textarea_get_text(ta_pass));
+    if (!settings_save_mqtt(uri, lv_textarea_get_text(ta_user), lv_textarea_get_text(ta_pass))) {
+        lv_label_set_text(hint, "Could not save - URI too long, or storage unavailable");
+        return;
+    }
 
     /* Rebuild the client so the new credentials take effect immediately. */
     ha_mqtt_stop();

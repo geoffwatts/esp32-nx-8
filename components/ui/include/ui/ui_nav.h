@@ -12,6 +12,18 @@ void ui_nav_init(void);
 /** Hand a fresh panel status to the screen that is showing, if it wants one. */
 void ui_nav_dispatch_status(const nx8_panel_status_t *status);
 
+/**
+ * @brief Run @p fn on the LVGL task. Safe to call from any task.
+ *
+ * Use this instead of lv_async_call() directly: that function allocates and
+ * splices into LVGL's global timer list, and with CONFIG_LV_OS_NONE the library
+ * does no locking of its own, so it must be called under the port lock.
+ *
+ * Deferring also keeps heavy work off small stacks -- the system event task has
+ * nowhere near enough room to build a screen.
+ */
+void ui_nav_post(void (*fn)(void *), void *arg);
+
 void ui_nav_show_boot(void);
 
 void ui_nav_show_wifi_list(void);

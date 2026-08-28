@@ -9,21 +9,64 @@
 static const char *TAG = "settings";
 
 static nvs_handle_t nvs;
+static bool s_ready;
 
 void settings_init(void) {
     esp_err_t err = nvs_open("config", NVS_READWRITE, &nvs);
-    if (err != ESP_OK) ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));
+    if (err != ESP_OK) {
+        /*
+         * Everything below now short-circuits. Without this the handle stayed
+         * zero and every read and write failed silently, which produced an
+         * inescapable provisioning loop: save credentials (fails), try to
+         * connect, load credentials (fails), back to the network picker.
+         */
+        ESP_LOGE(TAG, "nvs_open failed: %s -- settings will not persist", esp_err_to_name(err));
+        return;
+    }
+    s_ready = true;
+}
+
+bool settings_is_ready(void) { return s_ready; }
+
+/** Write a string key, reporting failure rather than swallowing it. */
+static bool save_str(const char *key, const char *value) {
+    if (!s_ready) return false;
+
+    esp_err_t err = nvs_set_str(nvs, key, value ? value : "");
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not store '%s': %s", key, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+static bool commit(void) {
+    esp_err_t err = nvs_commit(nvs);
+    if (err != ESP_OK) ESP_LOGE(TAG, "nvs_commit failed: %s", esp_err_to_name(err));
+    return err == ESP_OK;
 }
 
 void settings_wipe(void) {
+    if (!s_ready) return;
     nvs_erase_all(nvs);
-    nvs_commit(nvs);
+    commit();
 }
 
 /** Read a string key, leaving out[0] = '\0' when it is absent. */
 static bool load_str(const char *key, char *out, size_t len) {
+    if (!s_ready) {
+        out[0] = '\0';
+        return false;
+    }
+
     size_t size = len;
-    if (nvs_get_str(nvs, key, out, &size) != ESP_OK) {
+    esp_err_t err = nvs_get_str(nvs, key, out, &size);
+    if (err != ESP_OK) {
+        /* INVALID_LENGTH means something longer than our buffer was stored, so
+         * say which key rather than looking like it was simply never set. */
+        if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "could not read '%s': %s", key, esp_err_to_name(err));
+        }
         out[0] = '\0';
         return false;
     }
@@ -31,6 +74,7 @@ static bool load_str(const char *key, char *out, size_t len) {
 }
 
 static bool have_str(const char *key) {
+    if (!s_ready) return false;
     size_t size;
     return nvs_get_str(nvs, key, NULL, &size) == ESP_OK;
 }
@@ -43,10 +87,9 @@ bool settings_load_wifi(char *ssid, char *pass) {
     return true;
 }
 
-void settings_save_wifi(const char *ssid, const char *pass) {
-    nvs_set_str(nvs, "ssid", ssid);
-    nvs_set_str(nvs, "pass", pass ? pass : "");
-    nvs_commit(nvs);
+bool settings_save_wifi(const char *ssid, const char *pass) {
+    if (!save_str("ssid", ssid) || !save_str("pass", pass)) return false;
+    return commit();
 }
 
 bool settings_have_mqtt(void) { return have_str("mqtt_uri"); }
@@ -58,23 +101,29 @@ bool settings_load_mqtt(char *uri, char *user, char *pass) {
     return true;
 }
 
-void settings_save_mqtt(const char *uri, const char *user, const char *pass) {
-    nvs_set_str(nvs, "mqtt_uri", uri);
-    nvs_set_str(nvs, "mqtt_user", user ? user : "");
-    nvs_set_str(nvs, "mqtt_pw", pass ? pass : "");
-    nvs_commit(nvs);
+bool settings_save_mqtt(const char *uri, const char *user, const char *pass) {
+    if (!uri || strlen(uri) >= SETTINGS_MQTT_URI_LEN) {
+        ESP_LOGE(TAG, "broker URI is too long to store");
+        return false;
+    }
+    if (!save_str("mqtt_uri", uri) || !save_str("mqtt_user", user) ||
+        !save_str("mqtt_pw", pass)) {
+        return false;
+    }
+    return commit();
 }
 
 bool settings_have_code(void) { return have_str("alarm_code"); }
 
 bool settings_load_code(char *code) { return load_str("alarm_code", code, SETTINGS_CODE_LEN); }
 
-void settings_save_code(const char *code) {
-    nvs_set_str(nvs, "alarm_code", code);
-    nvs_commit(nvs);
+bool settings_save_code(const char *code) {
+    if (!save_str("alarm_code", code)) return false;
+    return commit();
 }
 
 void settings_clear_code(void) {
+    if (!s_ready) return;
     nvs_erase_key(nvs, "alarm_code");
-    nvs_commit(nvs);
+    commit();
 }

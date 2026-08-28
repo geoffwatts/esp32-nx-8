@@ -68,6 +68,9 @@ typedef struct {
     uint32_t queue_overruns;
     uint32_t messages_sent;
     uint32_t tx_overflows;
+    uint32_t tx_timeouts;        /*!< transmissions that did not finish in time */
+    uint32_t rx_restart_needed;  /*!< times reception could not be re-armed */
+    uint32_t rx_restarts;        /*!< successful recoveries */
 } nx8_bus_stats_t;
 
 /**
@@ -100,3 +103,15 @@ uint16_t nx8_bus_crc(const uint8_t *data, size_t len);
 void nx8_bus_flush_rx(void);
 
 void nx8_bus_get_stats(nx8_bus_stats_t *out_stats);
+
+/** @brief True if reception died and nx8_bus_restart_rx() should be called. */
+bool nx8_bus_needs_restart(void);
+
+/**
+ * @brief Tear down and re-arm the receive channel.
+ *
+ * Nothing else recovers reception: if the ISR cannot re-arm it, the driver goes
+ * silent for good. The protocol layer calls this when the bus has been quiet
+ * for longer than it should be.
+ */
+esp_err_t nx8_bus_restart_rx(void);

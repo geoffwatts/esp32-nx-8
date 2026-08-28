@@ -2,7 +2,6 @@
 
 #include <esp_log.h>
 
-#include "ha_mqtt/ha_mqtt.h"
 #include "lvgl.h"
 #include "storage/settings.h"
 #include "ui/ui_nav.h"
@@ -11,27 +10,28 @@
 
 static const char *TAG = "screen_wifi_connect";
 
-static void on_connect_done(esp_err_t status) {
+static void connect_done_on_lvgl(void *arg) {
+    esp_err_t status = (esp_err_t)(intptr_t)arg;
+
     if (status != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi connect failed: %s", esp_err_to_name(status));
         ui_nav_show_wifi_list();
         return;
     }
 
+    /* The broker is started by the link callback in main, which also covers a
+     * first attempt that failed and a later retry that succeeded. */
     if (!settings_have_mqtt()) {
         ui_nav_show_mqtt_setup();
         return;
     }
-
-    ha_mqtt_config_t cfg;
-    ha_mqtt_default_config(&cfg);
-    settings_load_mqtt(cfg.uri, cfg.username, cfg.password);
-
-    esp_err_t err = ha_mqtt_start(&cfg);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "ha_mqtt_start failed: %s", esp_err_to_name(err));
-    }
     ui_nav_show_panel();
+}
+
+/* Runs on the Wi-Fi task, whose stack is nowhere near big enough to build a
+ * screen -- hand the work to the LVGL task. */
+static void on_connect_done(esp_err_t status) {
+    ui_nav_post(connect_done_on_lvgl, (void *)(intptr_t)status);
 }
 
 static void create(void *arg) {

@@ -10,7 +10,6 @@
 #include <esp_log.h>
 
 #include "storage/settings.h"
-#include "misc/lv_async.h"
 
 #define ESP_WIFI_SCAN_AUTH_MODE_THRESHOLD   WIFI_AUTH_WPA2_PSK
 
@@ -31,23 +30,60 @@ static int s_retry_num = 0;
 static EventGroupHandle_t s_wifi_event_group;
 static wifi_scan_done_cb_t scan_done_cb = NULL;
 static wifi_connect_cb_t connect_cb = NULL;
+static wifi_link_cb_t link_cb = NULL;
 
 static bool s_connected;
-static bool s_reconnecting;
 static char s_ip[16] = "";
 static char s_ssid[33] = "";
 
 static esp_timer_handle_t s_retry_timer;
 
-static void wifi_retry_cb(void *arg) {
-    esp_wifi_connect();
+/** Arm the retry timer, tolerating one that is already pending. */
+static void schedule_retry(void) {
+    int delay_s = s_retry_num < 30 ? (s_retry_num + 1) : 30;
+    s_retry_num++;
+
+    esp_err_t err = esp_timer_start_once(s_retry_timer, (uint64_t)delay_s * 1000000ULL);
+    if (err == ESP_ERR_INVALID_STATE) {
+        /* Already armed: a retry is pending, which is all we wanted. */
+        return;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_STA, "could not arm the reconnect timer: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGW(TAG_STA, "reconnecting in %d s", delay_s);
 }
 
-static void wifi_connect_async_callback(void *arg) {
-    if (connect_cb) {
-        esp_err_t status = (intptr_t)arg;
-        connect_cb(status);
-    }
+static void wifi_retry_cb(void *arg) {
+    esp_err_t err = esp_wifi_connect();
+    if (err == ESP_OK || err == ESP_ERR_WIFI_CONN) return;
+
+    /* esp_wifi_connect() refuses while a scan is running (ESP_ERR_WIFI_STATE).
+     * No disconnect event follows a refusal, so without re-arming here the
+     * retry chain would end silently and the device would stay offline until
+     * someone power-cycled it. */
+    ESP_LOGW(TAG_STA, "reconnect refused (%s); rescheduling", esp_err_to_name(err));
+    schedule_retry();
+}
+
+/**
+ * Report the first association outcome to the UI, once.
+ *
+ * The callback is one-shot deliberately. It used to fire on every future
+ * IP_EVENT_STA_GOT_IP, so an AP blip would throw the user back to the alarm
+ * panel mid-way through typing a code. Background reconnects must stay silent.
+ */
+void wifi_set_link_cb(wifi_link_cb_t cb) { link_cb = cb; }
+
+static void report_link(bool connected) {
+    if (link_cb) link_cb(connected);
+}
+
+static void report_once(esp_err_t status) {
+    wifi_connect_cb_t cb = connect_cb;
+    connect_cb = NULL;
+    if (cb) cb(status);
 }
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
@@ -71,21 +107,19 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 break;
             case WIFI_EVENT_STA_DISCONNECTED: {
                 const wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)event_data;
+                bool was_connected = s_connected;
                 s_connected = false;
                 s_ip[0] = '\0';
                 xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-                if (s_reconnecting) {
-                    /* Back off from one second up to half a minute so a long AP
-                     * outage does not spin the radio. This runs on the system
-                     * event task, so arm a timer rather than sleeping here. */
-                    int delay_s = s_retry_num < 30 ? (s_retry_num + 1) : 30;
-                    s_retry_num++;
-                    ESP_LOGW(TAG_STA, "Disconnected (reason %d); retrying in %d s", ev->reason, delay_s);
-                    esp_timer_start_once(s_retry_timer, (uint64_t)delay_s * 1000000ULL);
-                } else {
-                    ESP_LOGE(TAG_STA, "Connect failed (reason %d)", ev->reason);
-                    if (connect_cb) lv_async_call(wifi_connect_async_callback, (void *)ESP_FAIL);
-                }
+                ESP_LOGW(TAG_STA, "Disconnected (reason %d)", ev->reason);
+
+                /* Tell the UI about the first failure so it can offer the
+                 * picker, then keep retrying regardless. Giving up after one
+                 * attempt used to strand the device on the picker forever when
+                 * the router simply booted slower than we did. */
+                report_once(ESP_FAIL);
+                if (was_connected) report_link(false);
+                schedule_retry();
                 break;
             }
             case WIFI_EVENT_SCAN_DONE:
@@ -105,13 +139,19 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 ESP_LOGI(TAG_STA, "Got IP:" IPSTR, IP2STR(&event->ip_info.ip));
                 s_retry_num = 0;
                 s_connected = true;
-                s_reconnecting = true;
                 snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&event->ip_info.ip));
                 xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-                // Call our callback function
-                if (connect_cb) {
-                    lv_async_call(wifi_connect_async_callback, (void*)ESP_OK);
-                }
+                report_once(ESP_OK);
+                report_link(true);
+                break;
+            case IP_EVENT_STA_LOST_IP:
+                /* Associated but the lease is gone; without this the UI would
+                 * keep advertising a dead address. */
+                ESP_LOGW(TAG_STA, "Lost IP");
+                s_connected = false;
+                s_ip[0] = '\0';
+                xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+                report_link(false);
                 break;
             default:
                 ESP_LOGI(TAG_STA, "Other event id:%d", event_id);
@@ -149,6 +189,11 @@ void wifi_init(void) {
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 
+    /* Credentials live in our own NVS namespace; letting the driver keep a
+     * second copy means a duplicate plaintext PSK and a flash write on every
+     * reconnect. */
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
     const esp_timer_create_args_t retry_args = {
         .callback = wifi_retry_cb,
         .name = "wifi_retry",
@@ -159,10 +204,18 @@ void wifi_init(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-void wifi_scan(wifi_scan_done_cb_t cb) {
+esp_err_t wifi_scan(wifi_scan_done_cb_t cb) {
     scan_done_cb = cb;
+
     wifi_scan_config_t scan_cfg = {0};
-    esp_wifi_scan_start(&scan_cfg, false);
+    esp_err_t err = esp_wifi_scan_start(&scan_cfg, false);
+    if (err != ESP_OK) {
+        /* No SCAN_DONE event follows a refusal, so tell the caller rather than
+         * leaving it watching a spinner that will never stop. */
+        ESP_LOGE(TAG_STA, "scan refused: %s", esp_err_to_name(err));
+        scan_done_cb = NULL;
+    }
+    return err;
 }
 
 int wifi_get_scan_results(char ssids[][33], int max) {
@@ -175,7 +228,13 @@ int wifi_get_scan_results(char ssids[][33], int max) {
     ap_records = malloc(sizeof(wifi_ap_record_t) * ap_count);
     if (!ap_records) return 0;
 
-    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&ap_count, ap_records));
+    esp_err_t err = esp_wifi_scan_get_ap_records(&ap_count, ap_records);
+    if (err != ESP_OK) {
+        /* An aborted scan used to reboot the device through ESP_ERROR_CHECK. */
+        ESP_LOGW(TAG_STA, "no scan results: %s", esp_err_to_name(err));
+        free(ap_records);
+        return 0;
+    }
 
     int count = ap_count < max ? ap_count : max;
     for (int i = 0; i < count; i++) {
@@ -202,32 +261,33 @@ esp_err_t wifi_connect(const wifi_connect_cb_t cb) {
     wifi_config_t cfg = {0};
     strncpy((char *) cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
     strncpy((char *) cfg.sta.password, pass, sizeof(cfg.sta.password));
+    /* failure_retry_cnt is ignored unless an all-channel scan is selected. */
+    cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.threshold.authmode = ESP_WIFI_SCAN_AUTH_MODE_THRESHOLD;
     cfg.sta.failure_retry_cnt = 3;
 
     strncpy(s_ssid, ssid, sizeof(s_ssid) - 1);
     s_retry_num = 0;
-    s_reconnecting = false;
 
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-    const esp_err_t connect_status = esp_wifi_connect();
-
-    switch (connect_status) {
-        case ESP_OK:
-            /* Association has only been started here; WIFI_EVENT_STA_DISCONNECTED
-             * or IP_EVENT_STA_GOT_IP says whether it worked. */
-            ESP_LOGI(TAG_STA, "Associating with '%s' (%d chars)", ssid, (int)strlen(ssid));
-            break;
-        case ESP_ERR_WIFI_NOT_STARTED:
-            ESP_LOGE(TAG_STA, "WiFi not started");
-            connect_cb(connect_status);
-            break;
-        default:
-            ESP_LOGE(TAG_STA, "Connect failed with error %d", connect_status - ESP_ERR_WIFI_BASE);
-            connect_cb(connect_status);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_STA, "esp_wifi_set_config failed: %s", esp_err_to_name(err));
+        report_once(err);
+        return err;
     }
 
-    return connect_status;
+    err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_STA, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+        report_once(err);
+        schedule_retry();
+        return err;
+    }
+
+    /* Association has only been started; WIFI_EVENT_STA_DISCONNECTED or
+     * IP_EVENT_STA_GOT_IP says whether it actually worked. */
+    ESP_LOGI(TAG_STA, "Associating with '%s' (%d chars)", ssid, (int)strlen(ssid));
+    return ESP_OK;
 }
 
 bool wifi_is_connected(void) { return s_connected; }

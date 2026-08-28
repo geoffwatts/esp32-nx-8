@@ -1,5 +1,6 @@
 #include "nx8_panel/nx8_panel.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "esp_check.h"
@@ -36,6 +37,18 @@ static const char *TAG = "nx8_panel";
  * prevent. Set to 1 to restore the original behaviour. */
 #define NX8_REQUIRE_READY_TO_DISARM 0
 
+/* How long the panel gets to acknowledge, and how many times we ask. The
+ * command carries the user's PIN, so this must be bounded: repeated invalid
+ * attempts trip a lockout. */
+#define NX8_ACK_TIMEOUT_MS 150
+#define NX8_MAX_SEND_ATTEMPTS 4
+#define NX8_RETRY_GAP_MS 500
+
+/* The panel broadcasts constantly, so this much quiet means something is
+ * wrong. Recovery attempts are spaced out so an unplugged bus does not spin. */
+#define NX8_BUS_SILENCE_US (10 * 1000 * 1000)
+#define NX8_BUS_RESTART_US (30 * 1000 * 1000)
+
 typedef struct {
     nx8_panel_observer_t cb;
     void *ctx;
@@ -71,6 +84,17 @@ static uint8_t s_cmd_away[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0
 static uint8_t s_cmd_off[8] = {NX8_PANEL_ADDR, 0xd0, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01, 0, 0, 0};
 static bool s_code_set;
 
+/* Guards the command buffers and s_code_set against the UI task rewriting the
+ * PIN while the send task is copying it. */
+static SemaphoreHandle_t s_cmd_mutex;
+
+/* Attempts made at the current target; reset once it is acknowledged. */
+static int s_attempts;
+
+/* Supervision polls we failed to answer -- the panel's view of whether this
+ * keypad exists depends entirely on these. */
+static uint32_t s_poll_ack_failures;
+
 /* Receive-side scratch, owned by the receive task. */
 static uint8_t s_msg[NX8_MSG_MAX];
 static uint16_t s_pushback;
@@ -97,6 +121,8 @@ static void nx8_notify_task(void *arg) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
         nx8_panel_status_t snapshot;
+        observer_t observers[NX8_MAX_OBSERVERS];
+        int count;
         bool changed;
 
         xSemaphoreTake(s_mutex, portMAX_DELAY);
@@ -104,11 +130,15 @@ static void nx8_notify_task(void *arg) {
         changed = memcmp(&s_status, &s_last_notified, sizeof(s_status)) != 0;
         if (changed) s_last_notified = s_status;
         snapshot = s_status;
+        count = s_observer_count;
+        memcpy(observers, s_observers, sizeof(observers));
         xSemaphoreGive(s_mutex);
 
         if (!changed) continue;
-        for (int i = 0; i < s_observer_count; i++) {
-            s_observers[i].cb(&snapshot, s_observers[i].ctx);
+        /* Call them outside the lock: observers block on the LVGL lock and on
+         * the network. */
+        for (int i = 0; i < count; i++) {
+            observers[i].cb(&snapshot, observers[i].ctx);
         }
     }
 }
@@ -321,14 +351,24 @@ static void handle_status_message(void) {
 
 static void handle_message_for_us(void) {
     switch (s_msg[1]) {
-        case 0x10: /* supervision poll -- an unanswered one trips the panel's service LED */
-            if (crc_ok(2)) nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
+        case 0x10: { /* supervision poll -- an unanswered one trips the panel's service LED */
+            if (!crc_ok(2)) break;
+            esp_err_t err = nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
+            if (err != ESP_OK) {
+                s_poll_ack_failures++;
+                ESP_LOGW(TAG, "could not answer supervision poll (%" PRIu32 " so far): %s",
+                         s_poll_ack_failures, esp_err_to_name(err));
+            }
             break;
+        }
         case 0x40: /* our last command was accepted */
             if (crc_ok(2)) xSemaphoreGive(s_acked);
             break;
         case 0x70: /* PIN echo */
-            if (read_payload(2, 8) && crc_ok(8)) nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
+            if (read_payload(2, 8) && crc_ok(8)) {
+                esp_err_t err = nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
+                if (err != ESP_OK) ESP_LOGW(TAG, "PIN echo ack failed: %s", esp_err_to_name(err));
+            }
             break;
         default:
             break;
@@ -345,6 +385,7 @@ static void mark_bus(bool ok) {
 
 static void nx8_receive_task(void *arg) {
     int64_t last_message_us = esp_timer_get_time();
+    int64_t last_restart_us = last_message_us;
 
     for (;;) {
         uint16_t sym;
@@ -353,7 +394,18 @@ static void nx8_receive_task(void *arg) {
          * even when the panel goes quiet. */
         if (!next_symbol(&sym, pdMS_TO_TICKS(250))) {
             expire_zones();
-            if (esp_timer_get_time() - last_message_us > 10 * 1000 * 1000) mark_bus(false);
+            if (esp_timer_get_time() - last_message_us > NX8_BUS_SILENCE_US) {
+                mark_bus(false);
+
+                /* A panel this quiet is either unplugged or our receive
+                 * channel died. The latter is recoverable and nothing else
+                 * recovers it, so keep trying at a slow cadence. */
+                if (nx8_bus_needs_restart() ||
+                    esp_timer_get_time() - last_restart_us > NX8_BUS_RESTART_US) {
+                    last_restart_us = esp_timer_get_time();
+                    nx8_bus_restart_rx();
+                }
+            }
             continue;
         }
 
@@ -374,6 +426,7 @@ static void nx8_receive_task(void *arg) {
         s_msg[1] = (uint8_t)sym;
 
         last_message_us = esp_timer_get_time();
+        last_restart_us = last_message_us;
         mark_bus(true);
 
         if (s_msg[0] <= 0x07) {
@@ -388,12 +441,36 @@ static void nx8_receive_task(void *arg) {
 
 /* -------------------------------------------------------------- send task */
 
+/** Give up on the pending command and stop asking for it. */
+static void abandon_target(int want, const char *why) {
+    ESP_LOGE(TAG, "giving up on target %d after %d attempts: %s",
+             want, s_attempts, why);
+    s_new_target = s_currentstate;
+    s_acked_target = ACK_STABLE;
+    s_attempts = 0;
+}
+
 static void nx8_send_task(void *arg) {
     for (;;) {
         if (xSemaphoreTake(s_send_ok, portMAX_DELAY) != pdTRUE) continue;
 
         int want = s_new_target;
-        if (want == s_target || want == s_acked_target) continue;
+        if (want == s_target || want == s_acked_target) {
+            s_attempts = 0;
+            continue;
+        }
+
+        /* Already in the requested mode: nothing to ask for. Without this a
+         * target abandoned after its retries could be picked up again while
+         * the panel was mid-transition, giving a slow retry loop. */
+        if (want == s_currentstate) {
+            s_new_target = s_currentstate;
+            s_attempts = 0;
+            continue;
+        }
+
+        uint8_t cmd[sizeof(s_cmd_off)];
+        size_t cmd_len;
 
         if (want == TGT_OFF) {
             /* Critical: the disarm message is "code + off". Sending it while
@@ -410,21 +487,56 @@ static void nx8_send_task(void *arg) {
             continue;
         }
 
-        s_acked_target = ACK_SENT;
-        switch (want) {
-            case TGT_AWAY: nx8_bus_send(s_cmd_away, sizeof(s_cmd_away)); break;
-            case TGT_STAY: nx8_bus_send(s_cmd_stay, sizeof(s_cmd_stay)); break;
-            case TGT_OFF:  nx8_bus_send(s_cmd_off, sizeof(s_cmd_off)); break;
-            default: continue;
+        /*
+         * Cap the retries. This command carries the user's PIN, and an
+         * unacknowledged one used to repeat on every single bus slot forever,
+         * because nothing ever cleared ACK_SENT -- which on a real panel is an
+         * invalid-code lockout or a tamper condition.
+         */
+        if (s_attempts >= NX8_MAX_SEND_ATTEMPTS) {
+            abandon_target(want, "no acknowledgement");
+            continue;
         }
 
-        if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(150)) == pdTRUE) {
+        /* Space the attempts out; the panel needs time to act on the first. */
+        if (s_attempts > 0) vTaskDelay(pdMS_TO_TICKS(NX8_RETRY_GAP_MS));
+
+        /* Snapshot the command under the transmit lock: the PIN bytes are
+         * rewritten from the UI task, so clearing the code mid-flight would
+         * otherwise put a 0000 PIN on the wire. */
+        xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+        switch (want) {
+            case TGT_AWAY: memcpy(cmd, s_cmd_away, sizeof(s_cmd_away)); cmd_len = sizeof(s_cmd_away); break;
+            case TGT_STAY: memcpy(cmd, s_cmd_stay, sizeof(s_cmd_stay)); cmd_len = sizeof(s_cmd_stay); break;
+            case TGT_OFF:  memcpy(cmd, s_cmd_off,  sizeof(s_cmd_off));  cmd_len = sizeof(s_cmd_off);  break;
+            default:       cmd_len = 0; break;
+        }
+        bool have_code = s_code_set;
+        xSemaphoreGive(s_cmd_mutex);
+
+        if (!cmd_len) continue;
+        if (want == TGT_OFF && !have_code) continue;
+
+        s_attempts++;
+        s_acked_target = ACK_SENT;
+
+        /* Drop any ack left over from an earlier exchange, or it would confirm
+         * this command before it has even been sent. */
+        xSemaphoreTake(s_acked, 0);
+
+        esp_err_t err = nx8_bus_send(cmd, cmd_len);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "target %d attempt %d failed to transmit: %s",
+                     want, s_attempts, esp_err_to_name(err));
+            continue;
+        }
+
+        if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(NX8_ACK_TIMEOUT_MS)) == pdTRUE) {
             s_acked_target = want;
+            s_attempts = 0;
         } else {
-            /* Leave the target marked as sent. If the command did land, the
-             * next partition status clears it; if it did not, the target still
-             * differs from s_acked_target and the next bus slot retries. */
-            ESP_LOGW(TAG, "no acknowledgement for target %d", want);
+            ESP_LOGW(TAG, "no acknowledgement for target %d (attempt %d of %d)",
+                     want, s_attempts, NX8_MAX_SEND_ATTEMPTS);
         }
     }
 }
@@ -452,9 +564,13 @@ esp_err_t nx8_panel_disarm(void) { return request_target(TGT_OFF); }
 esp_err_t nx8_panel_set_code(const char *code) {
     size_t len = code ? strlen(code) : 0;
 
+    ESP_RETURN_ON_FALSE(s_cmd_mutex, ESP_ERR_INVALID_STATE, TAG, "panel not initialised");
+
     if (len == 0) {
+        xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
         s_cmd_off[5] = s_cmd_off[6] = s_cmd_off[7] = 0;
         s_code_set = false;
+        xSemaphoreGive(s_cmd_mutex);
         publish();
         return ESP_OK;
     }
@@ -462,6 +578,8 @@ esp_err_t nx8_panel_set_code(const char *code) {
     for (size_t i = 0; i < len; i++) {
         ESP_RETURN_ON_FALSE(code[i] >= '0' && code[i] <= '9', ESP_ERR_INVALID_ARG, TAG, "code must be digits");
     }
+
+    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
 
     /* Two digits per byte, first digit in the low nibble. */
     s_cmd_off[5] = (uint8_t)((code[0] - '0') | ((code[1] - '0') << 4));
@@ -475,6 +593,8 @@ esp_err_t nx8_panel_set_code(const char *code) {
         s_cmd_off[7] = 0;
     }
     s_code_set = true;
+    xSemaphoreGive(s_cmd_mutex);
+
     publish();
     return ESP_OK;
 }
@@ -483,8 +603,17 @@ bool nx8_panel_has_code(void) { return s_code_set; }
 
 esp_err_t nx8_panel_add_observer(nx8_panel_observer_t cb, void *ctx) {
     ESP_RETURN_ON_FALSE(cb, ESP_ERR_INVALID_ARG, TAG, "no callback");
-    ESP_RETURN_ON_FALSE(s_observer_count < NX8_MAX_OBSERVERS, ESP_ERR_NO_MEM, TAG, "too many observers");
-    s_observers[s_observer_count++] = (observer_t){.cb = cb, .ctx = ctx};
+    ESP_RETURN_ON_FALSE(s_mutex, ESP_ERR_INVALID_STATE, TAG, "panel not initialised");
+
+    /* ha_mqtt registers from a button callback long after the notify task is
+     * running, so this cannot be an unguarded append -- the task would walk a
+     * half-written function pointer. */
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool room = s_observer_count < NX8_MAX_OBSERVERS;
+    if (room) s_observers[s_observer_count++] = (observer_t){.cb = cb, .ctx = ctx};
+    xSemaphoreGive(s_mutex);
+
+    ESP_RETURN_ON_FALSE(room, ESP_ERR_NO_MEM, TAG, "too many observers");
     return ESP_OK;
 }
 
@@ -536,9 +665,11 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     s_cmd_stay[2] = s_cmd_away[2] = s_cmd_off[2] = s_cfg.keypad_addr;
 
     s_mutex = xSemaphoreCreateMutex();
+    s_cmd_mutex = xSemaphoreCreateMutex();
     s_send_ok = xSemaphoreCreateBinary();
     s_acked = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(s_mutex && s_send_ok && s_acked, ESP_ERR_NO_MEM, TAG, "no memory");
+    ESP_RETURN_ON_FALSE(s_mutex && s_cmd_mutex && s_send_ok && s_acked,
+                        ESP_ERR_NO_MEM, TAG, "no memory");
 
     memset(&s_status, 0, sizeof(s_status));
     memset(&s_last_notified, 0, sizeof(s_last_notified));
@@ -550,11 +681,19 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     s_ready = true;
 
     /* Lowest of the three: observers may block on the LVGL lock or on MQTT. */
-    xTaskCreate(nx8_notify_task, "nx8_notify", 4096, NULL, 4, &s_notify_task);
-    xTaskCreate(nx8_receive_task, "nx8_rx", 4096, NULL, 6, NULL);
+    BaseType_t ok = xTaskCreate(nx8_notify_task, "nx8_notify", 4096, NULL, 4, &s_notify_task);
+    if (ok == pdPASS) ok = xTaskCreate(nx8_receive_task, "nx8_rx", 4096, NULL, 6, NULL);
     /* Below the receive task: a poll we fail to answer is worse than a command
      * that waits one more bus slot. */
-    xTaskCreate(nx8_send_task, "nx8_tx", 3072, NULL, 5, NULL);
+    if (ok == pdPASS) ok = xTaskCreate(nx8_send_task, "nx8_tx", 3072, NULL, 5, NULL);
+
+    if (ok != pdPASS) {
+        /* Without these the device answers no supervision polls at all, so
+         * reporting success here would leave the caller none the wiser. */
+        s_ready = false;
+        ESP_LOGE(TAG, "could not start the bus tasks");
+        return ESP_ERR_NO_MEM;
+    }
 
     ESP_LOGI(TAG, "panel up: keypad address 0x%02x, %d zones", s_cfg.keypad_addr, s_cfg.zone_count);
     return ESP_OK;

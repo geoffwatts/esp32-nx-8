@@ -42,8 +42,8 @@ static void update_list_async(void *arg) {
 }
 
 static void on_scan_done(void) {
-    /* Runs on the Wi-Fi task; hand the work to LVGL. */
-    lv_async_call(update_list_async, NULL);
+    /* Runs on the Wi-Fi task; hand the work to LVGL under its lock. */
+    ui_nav_post(update_list_async, NULL);
 }
 
 static void create(void *arg) {
@@ -81,7 +81,15 @@ static void create(void *arg) {
         lv_obj_center(back_label);
     }
 
-    wifi_scan(on_scan_done);
+    if (wifi_scan(on_scan_done) != ESP_OK) {
+        /* No SCAN_DONE will arrive, so stop the spinner now rather than
+         * leaving the user watching it forever. */
+        if (spinner) {
+            lv_obj_del(spinner);
+            spinner = NULL;
+        }
+        lv_list_add_text(list, "Could not start a scan");
+    }
 }
 
 static void destroy(void) {

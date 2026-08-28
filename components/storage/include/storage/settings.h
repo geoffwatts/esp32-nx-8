@@ -24,13 +24,22 @@
 
 void settings_init(void);
 
+/**
+ * @brief False if NVS could not be opened, in which case nothing persists.
+ *
+ * Callers should surface this rather than looping: a failed save followed by a
+ * failed load looks exactly like "the user has not configured this yet".
+ */
+bool settings_is_ready(void);
+
 void settings_wipe(void);
 
 bool settings_have_wifi(void);
 
 bool settings_load_wifi(char *ssid, char *pass);
 
-void settings_save_wifi(const char *ssid, const char *pass);
+/** @return false if the credentials could not be stored. */
+bool settings_save_wifi(const char *ssid, const char *pass);
 
 /** @brief True once a broker URI has been stored. */
 bool settings_have_mqtt(void);
@@ -43,7 +52,8 @@ bool settings_have_mqtt(void);
  */
 bool settings_load_mqtt(char *uri, char *user, char *pass);
 
-void settings_save_mqtt(const char *uri, const char *user, const char *pass);
+/** @return false if the settings could not be stored (including a too-long URI). */
+bool settings_save_mqtt(const char *uri, const char *user, const char *pass);
 
 /** @brief True once an alarm code has been stored. */
 bool settings_have_code(void);
@@ -51,6 +61,7 @@ bool settings_have_code(void);
 /** @brief Load the alarm code into a buffer of SETTINGS_CODE_LEN. */
 bool settings_load_code(char *code);
 
-void settings_save_code(const char *code);
+/** @return false if the code could not be stored. */
+bool settings_save_code(const char *code);
 
 void settings_clear_code(void);

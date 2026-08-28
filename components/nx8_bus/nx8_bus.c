@@ -1,5 +1,6 @@
 #include "nx8_bus/nx8_bus.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "driver/rmt_encoder.h"
@@ -38,6 +39,9 @@ static const char *TAG = "nx8_bus";
 
 #define NX8_RMT_MEM_BLOCK (SOC_RMT_MEM_WORDS_PER_CHANNEL * 2)
 
+/* Our longest message is ten symbols, ~28 ms at 250 us/bit. */
+#define NX8_TX_WAIT_MS 200
+
 typedef enum {
     RX_IDLE = 0, /*!< Waiting for a start bit */
     RX_DATA,     /*!< Clocking in the nine data bits */
@@ -67,6 +71,10 @@ static uint32_t s_bit_ticks;
 static uint32_t s_half_bit_ticks;
 
 static nx8_bus_stats_t s_stats;
+
+/* Set by the ISR when it could not re-arm reception; cleared by
+ * nx8_bus_service(), which is the only place allowed to recover. */
+static volatile bool s_rx_stalled;
 
 /* Symbol-array builder state for the transmit path, guarded by s_tx_mutex. */
 static size_t s_tx_nsym;
@@ -156,7 +164,13 @@ static bool rx_done_cb(rmt_channel_handle_t chan, const rmt_rx_done_event_data_t
      * return, so the decoding above has to happen here rather than in a task.
      * Only a finished transaction needs re-arming. */
     if (edata->flags.is_last) {
-        rmt_receive(chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg);
+        if (rmt_receive(chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg) != ESP_OK) {
+            /* Nothing else re-arms reception, so a failure here means the bus
+             * goes silent permanently. Flag it for nx8_bus_service() to pick
+             * up -- we cannot log or take a lock from an ISR. */
+            s_rx_stalled = true;
+            s_stats.rx_restart_needed++;
+        }
     }
     return woken == pdTRUE;
 }
@@ -268,13 +282,31 @@ esp_err_t nx8_bus_send(const uint8_t *data, size_t len) {
         err = rmt_transmit(s_tx_chan, s_tx_encoder, s_tx_symbols,
                            s_tx_nsym * sizeof(rmt_symbol_word_t), &tx_cfg);
         if (err == ESP_OK) {
-            err = rmt_tx_wait_all_done(s_tx_chan, 500);
-            s_stats.messages_sent++;
+            err = rmt_tx_wait_all_done(s_tx_chan, NX8_TX_WAIT_MS);
+            if (err == ESP_OK) {
+                s_stats.messages_sent++;
+            } else {
+                /* The line may still be shifting out, so re-arming RX below
+                 * will decode our own tail. Better than staying deaf. */
+                s_stats.tx_timeouts++;
+                ESP_LOGW(TAG, "transmit did not finish in %d ms", NX8_TX_WAIT_MS);
+            }
         }
 
+        /* Restore reception whatever happened above. This used to be two
+         * ESP_ERROR_CHECKs, which aborted the whole device on any transient
+         * failure -- on a path that runs for every single message we send. */
         s_rx_state = RX_IDLE;
-        ESP_ERROR_CHECK(rmt_enable(s_rx_chan));
-        ESP_ERROR_CHECK(rmt_receive(s_rx_chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg));
+        esp_err_t rx_err = rmt_enable(s_rx_chan);
+        if (rx_err == ESP_OK) {
+            rx_err = rmt_receive(s_rx_chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg);
+        }
+        if (rx_err != ESP_OK) {
+            ESP_LOGE(TAG, "could not restore reception: %s", esp_err_to_name(rx_err));
+            s_rx_stalled = true;
+            s_stats.rx_restart_needed++;
+            if (err == ESP_OK) err = rx_err;
+        }
     }
 
     xSemaphoreGive(s_tx_mutex);
@@ -294,6 +326,34 @@ void nx8_bus_flush_rx(void) {
 
 void nx8_bus_get_stats(nx8_bus_stats_t *out_stats) {
     if (out_stats) *out_stats = s_stats;
+}
+
+bool nx8_bus_needs_restart(void) { return s_rx_stalled; }
+
+esp_err_t nx8_bus_restart_rx(void) {
+    ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "bus not initialised");
+
+    xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+
+    /* Ignore the disable result: the channel may already be stopped, which is
+     * exactly the state we are recovering from. */
+    rmt_disable(s_rx_chan);
+    s_rx_state = RX_IDLE;
+
+    esp_err_t err = rmt_enable(s_rx_chan);
+    if (err == ESP_OK) {
+        err = rmt_receive(s_rx_chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg);
+    }
+    if (err == ESP_OK) {
+        s_rx_stalled = false;
+        s_stats.rx_restarts++;
+        ESP_LOGW(TAG, "reception restarted");
+    } else {
+        ESP_LOGE(TAG, "reception restart failed: %s", esp_err_to_name(err));
+    }
+
+    xSemaphoreGive(s_tx_mutex);
+    return err;
 }
 
 esp_err_t nx8_bus_init(const nx8_bus_config_t *config) {

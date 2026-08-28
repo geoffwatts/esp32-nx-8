@@ -1,5 +1,8 @@
 #include "ui/screens/screen_settings.h"
 
+#include <inttypes.h>
+#include <stdio.h>
+
 #include <esp_log.h>
 
 #include "ha_mqtt/ha_mqtt.h"
@@ -71,6 +74,13 @@ static void create(void *arg) {
     add_row(info, "MQTT URI", settings_have_mqtt() ? ha_mqtt_uri() : "-");
     add_row(info, "Alarm code", nx8_panel_has_code() ? "stored" : "not set");
     add_row(info, "Keypad bus", status.bus_ok ? "active" : "silent");
+
+    ha_mqtt_stats_t mqtt_stats;
+    ha_mqtt_get_stats(&mqtt_stats);
+    char sent[40];
+    snprintf(sent, sizeof(sent), "%" PRIu32 " ok / %" PRIu32 " lost",
+             mqtt_stats.published, mqtt_stats.dropped);
+    add_row(info, "MQTT msgs", sent);
 
     /* --- actions ------------------------------------------------------ */
     lv_obj_t *list = lv_list_create(scr);

@@ -7,5 +7,7 @@ idf_component_register(
           storage
           esp_wifi
           esp_timer
-          lvgl
+          esp_event
+          esp_netif
+          esp_hw_support
 )

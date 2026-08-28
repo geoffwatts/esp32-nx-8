@@ -19,6 +19,7 @@
  */
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -34,6 +35,16 @@ typedef struct {
 
 /** Fill in the defaults, including a node id derived from the Wi-Fi MAC. */
 void ha_mqtt_default_config(ha_mqtt_config_t *config);
+
+/** Counters for the settings page, so "is anything reaching the broker?" has
+ *  an answer that does not need a serial console. */
+typedef struct {
+    uint32_t published; /*!< messages the client accepted into its outbox */
+    uint32_t dropped;   /*!< messages the client refused; nothing retries these */
+    uint32_t connects;  /*!< successful broker connections, to spot flapping */
+} ha_mqtt_stats_t;
+
+void ha_mqtt_get_stats(ha_mqtt_stats_t *out_stats);
 
 esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config);
 

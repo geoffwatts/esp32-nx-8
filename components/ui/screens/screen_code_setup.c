@@ -46,7 +46,11 @@ static void save_entry(void) {
         lv_label_set_text(hint_label, "Panel rejected that code");
         return;
     }
-    settings_save_code(entry);
+    if (!settings_save_code(entry)) {
+        /* The panel would accept it for this boot and forget it on reset. */
+        lv_label_set_text(hint_label, "Could not save - storage unavailable");
+        return;
+    }
     ESP_LOGI(TAG, "alarm code stored (%d digits)", (int)len);
 
     memset(entry, 0, sizeof(entry));

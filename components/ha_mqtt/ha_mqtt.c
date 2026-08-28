@@ -1,5 +1,15 @@
+/*
+ * Compile the per-publish trace into this translation unit even though the
+ * project builds at CONFIG_LOG_MAXIMUM_LEVEL=INFO -- raising that globally
+ * would pull debug strings from all of ESP-IDF into a flash budget that is
+ * already tight. The lines stay silent at runtime until someone calls
+ * esp_log_level_set("ha_mqtt", ESP_LOG_DEBUG).
+ */
+#define LOG_LOCAL_LEVEL ESP_LOG_DEBUG
+
 #include "ha_mqtt/ha_mqtt.h"
 
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,6 +43,7 @@ static SemaphoreHandle_t s_lock;
 
 static volatile bool s_connected;
 static bool s_initialised; /*!< lock, publisher task and observer are one-time */
+static ha_mqtt_stats_t s_stats;
 
 /* Set by the panel observer, drained by the publisher task. */
 static nx8_panel_status_t s_pending;
@@ -42,6 +53,9 @@ static bool s_have_published;
 /* Scratch buffers, only ever touched by the publisher task. */
 static char s_topic[TOPIC_MAX];
 static char s_topic2[TOPIC_MAX];
+
+/* Our command topic, kept so inbound messages can be matched against it. */
+static char s_cmd_topic[TOPIC_MAX];
 
 /* ------------------------------------------------------------------ utils */
 
@@ -56,9 +70,33 @@ static void topic(char *out, size_t len, const char *fmt, ...) {
 
 static void pub(const char *t, const char *payload, bool retain) {
     if (!s_client) return;
-    /* Enqueue rather than publish: this runs on our own task, but the broker
-     * may still be slow and there is no reason to wait on it. */
-    esp_mqtt_client_enqueue(s_client, t, payload, 0, 0, retain, true);
+
+    /*
+     * Publish synchronously rather than enqueueing.
+     *
+     * esp_mqtt_client_enqueue() looks attractive from a task-timing point of
+     * view, but the client drains its outbox at roughly ONE MESSAGE PER SECOND:
+     * the client loop dequeues a single QUEUED item per iteration
+     * (mqtt_client.c, MQTT_STATE_CONNECTED) and then blocks for up to
+     * MQTT_POLL_READ_TIMEOUT_MS (1000 ms) in esp_transport_poll_read(). A full
+     * republish is ~28 topics, so an alarm going off during one could be held
+     * back nearly half a minute -- and outbox entries older than
+     * OUTBOX_EXPIRED_TIMEOUT_MS (30 s) are deleted outright, silently.
+     *
+     * This runs on the ha_pub task, which exists precisely so that blocking
+     * here costs nothing that matters. The bus tasks are never in this path.
+     */
+    int msg_id = esp_mqtt_client_publish(s_client, t, payload, 0, 0, retain);
+    if (msg_id < 0) {
+        /* Nothing retries this: publish_state() only sends what changed since
+         * the last snapshot, so a dropped message leaves that entity stale in
+         * Home Assistant until its value happens to change again. */
+        s_stats.dropped++;
+        ESP_LOGW(TAG, "dropped %s (%s)", t, msg_id == -2 ? "outbox full" : "publish failed");
+        return;
+    }
+    s_stats.published++;
+    ESP_LOGD(TAG, "-> %s = %s", t, payload);
 }
 
 static void pub_bool(const char *t, bool value) { pub(t, value ? "ON" : "OFF", true); }
@@ -253,9 +291,31 @@ static void publish_state(const nx8_panel_status_t *st, bool force) {
 
 /* ----------------------------------------------------------------- events */
 
-static void handle_command(const char *payload, int len) {
+static void handle_command(const esp_mqtt_event_t *event) {
+    const char *payload = event->data;
+    int len = event->data_len;
     char cmd[24];
     esp_err_t err;
+
+    /*
+     * Never act on a retained command. A retained DISARM sitting on the
+     * command topic would be redelivered on every reconnect and disarm the
+     * panel each time, indefinitely -- so treat one as a misconfiguration,
+     * say so, and clear it.
+     */
+    if (event->retain) {
+        ESP_LOGW(TAG, "ignoring RETAINED command on the command topic; clearing it");
+        esp_mqtt_client_publish(s_client, s_cmd_topic, "", 0, 1, true);
+        return;
+    }
+
+    /* Only our own command topic; the client is subscribed to nothing else
+     * today, but do not let that assumption go unchecked. */
+    if (event->topic && event->topic_len > 0 &&
+        (event->topic_len != (int)strlen(s_cmd_topic) ||
+         strncmp(event->topic, s_cmd_topic, event->topic_len) != 0)) {
+        return;
+    }
 
     if (len <= 0 || len >= (int)sizeof(cmd)) return;
     memcpy(cmd, payload, len);
@@ -287,12 +347,13 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
 
             ESP_LOGI(TAG, "connected to %s", s_cfg.uri);
             s_connected = true;
+            s_stats.connects++;
 
             topic(t, sizeof(t), "status");
             esp_mqtt_client_publish(s_client, t, "online", 0, 1, true);
 
-            topic(t, sizeof(t), "alarm/set");
-            esp_mqtt_client_subscribe(s_client, t, 1);
+            topic(s_cmd_topic, sizeof(s_cmd_topic), "alarm/set");
+            esp_mqtt_client_subscribe(s_client, s_cmd_topic, 1);
 
             /* Republish everything: discovery may have been purged, and HA may
              * have restarted since we last spoke. */
@@ -305,7 +366,7 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
             s_connected = false;
             break;
         case MQTT_EVENT_DATA:
-            handle_command(event->data, event->data_len);
+            handle_command(event);
             break;
         case MQTT_EVENT_ERROR:
             ESP_LOGE(TAG, "mqtt error");
@@ -338,9 +399,14 @@ static void publisher_task(void *arg) {
         xSemaphoreGive(s_lock);
 
         bool force = !s_have_published;
-        if (force) publish_discovery();
-        if (force || memcmp(&st, &s_published, sizeof(st)) != 0) {
-            publish_state(&st, force);
+        if (force) {
+            uint32_t before = s_stats.published;
+            publish_discovery();
+            publish_state(&st, true);
+            ESP_LOGI(TAG, "announced %" PRIu32 " discovery and state topics as %s",
+                     s_stats.published - before, s_cfg.node_id);
+        } else if (memcmp(&st, &s_published, sizeof(st)) != 0) {
+            publish_state(&st, false);
         }
     }
 }
@@ -424,5 +490,9 @@ esp_err_t ha_mqtt_stop(void) {
 }
 
 bool ha_mqtt_is_connected(void) { return s_connected; }
+
+void ha_mqtt_get_stats(ha_mqtt_stats_t *out_stats) {
+    if (out_stats) *out_stats = s_stats;
+}
 
 const char *ha_mqtt_uri(void) { return s_cfg.uri; }

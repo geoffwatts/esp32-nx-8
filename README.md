@@ -144,6 +144,28 @@ Topics live under `nx8/<node_id>/`, where `node_id` defaults to `nx8_<last 3
 MAC bytes>`. A retained last will on `nx8/<node_id>/status` marks everything
 unavailable if the device drops off the network.
 
+### Checking it is getting through
+
+Settings shows an **MQTT msgs** row: messages the client accepted, and messages
+it refused. A refusal is not retried -- only changed values are published, so a
+dropped message leaves that entity stale until it next changes -- and each one
+also logs a warning naming the topic.
+
+For a topic-by-topic trace, raise this one component at runtime:
+
+```c
+esp_log_level_set("ha_mqtt", ESP_LOG_DEBUG);
+```
+
+The debug lines are compiled into `ha_mqtt.c` alone (via `LOG_LOCAL_LEVEL`), so
+this needs no change to `CONFIG_LOG_MAXIMUM_LEVEL` and costs nothing when off.
+
+State reaches the broker through the client's outbox rather than a blocking
+publish, which keeps network I/O off the tasks that answer the panel's
+supervision polls. The outbox drains one message per iteration of the MQTT
+client loop, so a burst -- a state change plus its attribute blob -- can trail
+the on-screen update by a moment.
+
 The panel reports a zone *trip*, not how long the zone stayed open, so a
 triggered zone is held on for `zone_hold_ms` (60 s by default) and each fresh
 report extends it. Change it via `NX8_PANEL_DEFAULT_CONFIG` in

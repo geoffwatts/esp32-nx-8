@@ -1,0 +1,14 @@
+.pio
+managed_components
+.idea
+
+# Generated per-board sdkconfigs at the project root only. This MUST stay
+# anchored with a leading slash: an unanchored "sdkconfig.*" also matches
+# components/hal_board_*/sdkconfig.defaults, which is checked-in source and
+# without which the build dies at
+# "SDKCONFIG_DEFAULTS '...' does not exist".
+/sdkconfig.*
+
+# Upstream ESP8266 reference firmware, kept locally for comparison. The parts
+# the docs reference (schematic, NX6v2 notes) are vendored under docs/.
+NX-8-alarm
