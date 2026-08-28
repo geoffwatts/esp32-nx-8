@@ -5,5 +5,7 @@ idf_component_register(
           "include"
         REQUIRES
           nx8_bus
+          evlog
           esp_timer
+          esp_system
 )

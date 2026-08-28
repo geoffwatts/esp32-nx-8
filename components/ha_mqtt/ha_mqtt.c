@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "mqtt_client.h"
 #include "nx8_panel/nx8_panel.h"
+#include "ota/ota.h"
 
 static const char *TAG = "ha_mqtt";
 
@@ -49,6 +50,7 @@ static volatile ha_mqtt_state_t s_state = HA_MQTT_IDLE;
 static ha_mqtt_config_t s_pending_cfg;
 static volatile bool s_reconfigure;
 static ha_mqtt_stats_t s_stats;
+static ota_status_t s_last_ota;
 
 /* Set by the panel observer, drained by the publisher task. */
 static nx8_panel_status_t s_pending;
@@ -59,8 +61,9 @@ static bool s_have_published;
 static char s_topic[TOPIC_MAX];
 static char s_topic2[TOPIC_MAX];
 
-/* Our command topic, kept so inbound messages can be matched against it. */
+/* Our command topics, kept so inbound messages can be matched against them. */
 static char s_cmd_topic[TOPIC_MAX];
+static char s_ota_topic[TOPIC_MAX];
 
 /* ------------------------------------------------------------------ utils */
 
@@ -209,6 +212,20 @@ static void publish_discovery(void) {
     doc = entity_json("last_user", "Last User", state);
     cJSON_AddStringToObject(doc, "ic", "mdi:account");
     publish_discovery_doc("sensor", "last_user", doc);
+
+    /* Diagnostics: firmware version and the update channel. Marked as
+     * diagnostic entities so they sit apart from the alarm controls in HA. */
+    topic(state, sizeof(state), "version");
+    doc = entity_json("version", "Firmware", state);
+    cJSON_AddStringToObject(doc, "ic", "mdi:chip");
+    cJSON_AddStringToObject(doc, "ent_cat", "diagnostic");
+    publish_discovery_doc("sensor", "version", doc);
+
+    topic(state, sizeof(state), "ota/state");
+    doc = entity_json("ota", "Update", state);
+    cJSON_AddStringToObject(doc, "ic", "mdi:cloud-download");
+    cJSON_AddStringToObject(doc, "ent_cat", "diagnostic");
+    publish_discovery_doc("sensor", "ota", doc);
 }
 
 /* ------------------------------------------------------------ state topics */
@@ -287,6 +304,11 @@ static void publish_state(const nx8_panel_status_t *st, bool force) {
         pub(s_topic, buf, true);
     }
 
+    if (force) {
+        topic(s_topic, sizeof(s_topic), "version");
+        pub(s_topic, ota_running_version(), true);
+    }
+
     /* The attribute blob is cheap enough to send whenever anything moved. */
     publish_attributes(st);
 
@@ -314,11 +336,17 @@ static void handle_command(const esp_mqtt_event_t *event) {
         return;
     }
 
-    /* Only our own command topic; the client is subscribed to nothing else
-     * today, but do not let that assumption go unchecked. */
-    if (event->topic && event->topic_len > 0 &&
-        (event->topic_len != (int)strlen(s_cmd_topic) ||
-         strncmp(event->topic, s_cmd_topic, event->topic_len) != 0)) {
+    bool is_ota = event->topic && event->topic_len == (int)strlen(s_ota_topic) &&
+                  strncmp(event->topic, s_ota_topic, event->topic_len) == 0;
+
+    if (is_ota) {
+        char url[256];
+        if (len <= 0 || len >= (int)sizeof(url)) return;
+        memcpy(url, payload, len);
+        url[len] = '\0';
+
+        esp_err_t ota_err = ota_start(url);
+        ESP_LOGW(TAG, "OTA requested from %s: %s", url, esp_err_to_name(ota_err));
         return;
     }
 
@@ -360,6 +388,9 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
 
             topic(s_cmd_topic, sizeof(s_cmd_topic), "alarm/set");
             esp_mqtt_client_subscribe(s_client, s_cmd_topic, 1);
+
+            topic(s_ota_topic, sizeof(s_ota_topic), "ota/set");
+            esp_mqtt_client_subscribe(s_client, s_ota_topic, 1);
 
             /* Republish everything: discovery may have been purged, and HA may
              * have restarted since we last spoke. */
@@ -417,6 +448,26 @@ static void publisher_task(void *arg) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         st = s_pending;
         xSemaphoreGive(s_lock);
+
+        /* Update progress moves without the panel moving, so it needs its own
+         * pass rather than riding on a status change. */
+        ota_status_t ota;
+        ota_get_status(&ota);
+        if (s_connected && (ota.state != s_last_ota.state || ota.percent != s_last_ota.percent)) {
+            char text[96];
+            switch (ota.state) {
+                case OTA_RUNNING:
+                    if (ota.percent >= 0) snprintf(text, sizeof(text), "downloading %d%%", ota.percent);
+                    else snprintf(text, sizeof(text), "%s", ota.detail);
+                    break;
+                case OTA_SUCCESS: snprintf(text, sizeof(text), "restarting"); break;
+                case OTA_FAILED:  snprintf(text, sizeof(text), "failed: %s", ota.detail); break;
+                default:          snprintf(text, sizeof(text), "idle"); break;
+            }
+            topic(s_topic, sizeof(s_topic), "ota/state");
+            pub(s_topic, text, true);
+            s_last_ota = ota;
+        }
 
         bool force = !s_have_published;
         if (force) {

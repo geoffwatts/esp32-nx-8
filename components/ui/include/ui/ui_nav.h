@@ -59,3 +59,6 @@ void ui_nav_show_code_setup(void);
 void ui_nav_show_diagnostics(void);
 
 void ui_nav_show_log(void);
+
+/** Events kept in flash, which survive a reboot. */
+void ui_nav_show_events(void);

@@ -8,6 +8,7 @@ idf_component_register(
           "screens/screen_mqtt_setup.c"
           "screens/screen_code_setup.c"
           "screens/screen_diagnostics.c"
+          "screens/screen_events.c"
           "screens/screen_log.c"
           "screens/screen_wifi_connect.c"
           "screens/screen_wifi_list.c"
@@ -22,5 +23,8 @@ idf_component_register(
           nx8_panel
           nx8_bus
           diag
+          evlog
+          ota
+          esp_system
           ha_mqtt
 )

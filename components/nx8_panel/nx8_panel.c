@@ -7,7 +7,9 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "evlog/evlog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -260,6 +262,8 @@ static void parse_partition(void) {
     s_status.bypass_active = (f5 & 0x01) != 0;
     s_status.last_user = user;
 
+    nx8_arm_state_t previous = s_status.state;
+
     if (alarm) {
         s_status.state = NX8_ARM_TRIGGERED;
     } else if (armed && entry) {
@@ -271,7 +275,26 @@ static void parse_partition(void) {
     } else {
         s_status.state = NX8_ARM_DISARMED;
     }
+    nx8_arm_state_t now = s_status.state;
     xSemaphoreGive(s_mutex);
+
+    if (now != previous) {
+        switch (now) {
+            case NX8_ARM_TRIGGERED:
+                evlog_add(EVLOG_ALARM, "TRIGGERED (zones 0x%llx)",
+                          (unsigned long long)s_status.zones_open);
+                break;
+            case NX8_ARM_ARMED_AWAY:
+            case NX8_ARM_ARMED_STAY:
+                evlog_add(EVLOG_ARM, "%s by user %u", nx8_arm_state_name(now), user);
+                break;
+            case NX8_ARM_DISARMED:
+                if (previous != NX8_ARM_UNKNOWN) evlog_add(EVLOG_DISARM, "by user %u", user);
+                break;
+            default:
+                break;
+        }
+    }
 
     publish();
 }
@@ -469,14 +492,22 @@ static void mark_bus(bool ok) {
     bool changed = s_status.bus_ok != ok;
     s_status.bus_ok = ok;
     xSemaphoreGive(s_mutex);
-    if (changed) publish();
+
+    if (!changed) return;
+    evlog_add(EVLOG_BUS, ok ? "keypad bus active" : "keypad bus went quiet");
+    publish();
 }
 
 static void nx8_receive_task(void *arg) {
     int64_t last_message_us = esp_timer_get_time();
     int64_t last_restart_us = last_message_us;
 
+    /* This task has a 250 ms read timeout, so it always comes back round --
+     * unless it is genuinely wedged, which is exactly what we want caught. */
+    esp_task_wdt_add(NULL);
+
     for (;;) {
+        esp_task_wdt_reset();
         uint16_t sym;
 
         /* A short timeout keeps zone hold times and the bus watchdog ticking
@@ -538,6 +569,7 @@ static void nx8_receive_task(void *arg) {
 /** Give up on the pending command and stop asking for it. */
 static void abandon_target(int want, const char *why) {
     s_diag.commands_abandoned++;
+    evlog_add(EVLOG_ERROR, "gave up on target %d: %s", want, why);
     ESP_LOGE(TAG, "giving up on target %d after %d attempts: %s",
              want, s_attempts, why);
     s_new_target = s_currentstate;
@@ -546,6 +578,8 @@ static void abandon_target(int want, const char *why) {
 }
 
 static void nx8_send_task(void *arg) {
+    /* Deliberately NOT watchdogged: it blocks on s_send_ok until the panel
+     * offers a slot, which on a quiet bus is legitimately a long time. */
     for (;;) {
         if (xSemaphoreTake(s_send_ok, portMAX_DELAY) != pdTRUE) continue;
 

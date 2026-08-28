@@ -17,4 +17,8 @@ idf_component_register(
           nx8_panel
           ha_mqtt
           diag
+          evlog
+          ota
+          app_update
+          espcoredump
 )

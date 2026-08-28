@@ -7,6 +7,7 @@ idf_component_register(
           mqtt
           json
           nx8_panel
+          ota
           esp_app_format
           esp_hw_support
 )

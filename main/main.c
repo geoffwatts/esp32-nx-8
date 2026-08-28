@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 
 #include "esp_err.h"
@@ -10,7 +11,15 @@
 #include "hal_common/hal.h"
 #include "hardware.h"
 
+#include "esp_app_desc.h"
+#include "esp_core_dump.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+
 #include "diag/diag.h"
+#include "evlog/evlog.h"
+#include "ota/ota.h"
 #include "ha_mqtt/ha_mqtt.h"
 #include "nx8_panel/nx8_panel.h"
 #include "storage/settings.h"
@@ -19,6 +28,61 @@
 #include "wifi/wifi.h"
 
 static const char *TAG = "MAIN";
+
+static const char *reset_reason_name(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON:  return "power-on";
+        case ESP_RST_EXT:      return "external reset";
+        case ESP_RST_SW:       return "software restart";
+        case ESP_RST_PANIC:    return "PANIC";
+        case ESP_RST_INT_WDT:  return "interrupt watchdog";
+        case ESP_RST_TASK_WDT: return "task watchdog";
+        case ESP_RST_WDT:      return "watchdog";
+        case ESP_RST_BROWNOUT: return "BROWNOUT";
+        case ESP_RST_DEEPSLEEP: return "deep sleep";
+        case ESP_RST_SDIO:     return "sdio";
+        default:               return "unknown";
+    }
+}
+
+/**
+ * Explain the previous run.
+ *
+ * A device on a wall reboots unobserved. Without this the only evidence was a
+ * panic message on a serial port nobody was watching, so "it restarts
+ * sometimes" had nowhere to go.
+ */
+static void report_last_run(void) {
+    esp_reset_reason_t reason = esp_reset_reason();
+    const esp_app_desc_t *app = esp_app_get_description();
+
+    evlog_add(EVLOG_BOOT, "%s, fw %s", reset_reason_name(reason), app ? app->version : "?");
+
+    if (esp_core_dump_image_check() == ESP_OK) {
+        esp_core_dump_summary_t summary;
+        if (esp_core_dump_get_summary(&summary) == ESP_OK) {
+            ESP_LOGE(TAG, "core dump from previous run: task '%s' pc 0x%08" PRIx32,
+                     summary.exc_task, summary.exc_pc);
+            evlog_add(EVLOG_CRASH, "%s pc=0x%08" PRIx32, summary.exc_task, summary.exc_pc);
+        } else {
+            evlog_add(EVLOG_CRASH, "core dump present, unreadable");
+        }
+        /* Left in flash on purpose: `espcoredump.py info_corefile` can decode
+         * it against the ELF long after the fact. */
+    }
+
+    /* A freshly OTA'd image must confirm itself or the bootloader rolls back
+     * to the previous one on the next boot. Reaching here means start-up got
+     * far enough to be worth keeping. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGW(TAG, "new image booted; marking it valid");
+        esp_ota_mark_app_valid_cancel_rollback();
+        evlog_add(EVLOG_OTA, "update confirmed: %s", app ? app->version : "?");
+    }
+}
 
 /** Bring up the keypad bus and restore the stored user code. */
 static esp_err_t start_panel(void) {
@@ -57,7 +121,14 @@ static volatile bool s_link_up;
  * of that on one call chain, so just record the transition and let app_main's
  * loop -- which has a full task stack and nothing else to do -- act on it.
  */
-static void on_link_change(bool connected) { s_link_up = connected; }
+static void on_link_change(bool connected) {
+    if (connected != s_link_up) {
+        char ip[16] = "";
+        evlog_add(EVLOG_NET, connected ? "wifi up %s" : "wifi down",
+                  wifi_get_ip(ip, sizeof(ip)) ? ip : "");
+    }
+    s_link_up = connected;
+}
 
 /** Start the broker once the link is up, however many attempts that took. */
 static void start_mqtt_if_ready(void) {
@@ -93,6 +164,11 @@ void app_main(void) {
     if (diag_err != ESP_OK) {
         ESP_LOGW(TAG, "log capture unavailable: %s", esp_err_to_name(diag_err));
     }
+    if (evlog_init() != ESP_OK) {
+        ESP_LOGW(TAG, "persistent event log unavailable");
+    }
+    report_last_run();
+    ota_init();
 
     /* ---- 1. Storage ---- */
     esp_err_t ret = nvs_flash_init();

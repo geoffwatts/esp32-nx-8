@@ -10,7 +10,10 @@
 #include "ha_mqtt/ha_mqtt.h"
 #include "lvgl.h"
 #include "nx8_bus/nx8_bus.h"
+#include "esp_system.h"
+#include "evlog/evlog.h"
 #include "nx8_panel/nx8_panel.h"
+#include "ota/ota.h"
 #include "ui/ui_nav.h"
 #include "ui/ui_theme.h"
 
@@ -31,6 +34,9 @@ enum {
     ROW_FRAMING, ROW_OVERRUN, ROW_TX_TIMEOUT, ROW_RX_RESTART,
     ROW_MQTT,
     ROW_LOG,
+    ROW_VERSION,
+    ROW_RESET,
+    ROW_EVENTS,
     ROW_COUNT,
 };
 
@@ -49,6 +55,9 @@ static stat_row_t s_rows[ROW_COUNT] = {
     [ROW_RX_RESTART] = {"RX restarts"},
     [ROW_MQTT]       = {"MQTT ok / lost"},
     [ROW_LOG]        = {"Log buffered"},
+    [ROW_VERSION]    = {"Firmware"},
+    [ROW_RESET]      = {"Last restart"},
+    [ROW_EVENTS]     = {"Events stored"},
 };
 
 static lv_obj_t *trace_switch;
@@ -87,6 +96,22 @@ static void refresh(void) {
     set_row(ROW_RX_RESTART, "%" PRIu32 " / %" PRIu32, bus.rx_restarts, bus.rx_restart_needed);
     set_row(ROW_MQTT, "%" PRIu32 " / %" PRIu32, mqtt.published, mqtt.dropped);
     set_row(ROW_LOG, "%u B", (unsigned)diag_log_size());
+    set_row(ROW_VERSION, "%s", ota_running_version());
+
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  set_row(ROW_RESET, "power-on"); break;
+        case ESP_RST_SW:       set_row(ROW_RESET, "software"); break;
+        case ESP_RST_PANIC:    set_row(ROW_RESET, "PANIC"); break;
+        case ESP_RST_TASK_WDT: set_row(ROW_RESET, "task watchdog"); break;
+        case ESP_RST_INT_WDT:  set_row(ROW_RESET, "int watchdog"); break;
+        case ESP_RST_BROWNOUT: set_row(ROW_RESET, "BROWNOUT"); break;
+        case ESP_RST_EXT:      set_row(ROW_RESET, "reset pin"); break;
+        default:               set_row(ROW_RESET, "other"); break;
+    }
+
+    uint32_t stored = 0, dropped = 0;
+    evlog_get_stats(&stored, &dropped);
+    set_row(ROW_EVENTS, "%" PRIu32 " / %" PRIu32 " lost", stored, dropped);
 }
 
 static void trace_cb(lv_event_t *e) {
@@ -96,6 +121,7 @@ static void trace_cb(lv_event_t *e) {
 }
 
 static void log_cb(lv_event_t *e) { ui_nav_show_log(); }
+static void events_cb(lv_event_t *e) { ui_nav_show_events(); }
 static void back_cb(lv_event_t *e) { ui_nav_back(); }
 
 static void add_row(lv_obj_t *parent, int row) {
@@ -174,8 +200,16 @@ static void create(void *arg) {
     lv_obj_set_height(log, LV_PCT(100));
     lv_obj_add_event_cb(log, log_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *log_label = lv_label_create(log);
-    lv_label_set_text(log_label, "View log");
+    lv_label_set_text(log_label, "Log");
     lv_obj_center(log_label);
+
+    lv_obj_t *events = lv_button_create(row);
+    lv_obj_set_flex_grow(events, 1);
+    lv_obj_set_height(events, LV_PCT(100));
+    lv_obj_add_event_cb(events, events_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *events_label = lv_label_create(events);
+    lv_label_set_text(events_label, "Events");
+    lv_obj_center(events_label);
 
     refresh();
 }

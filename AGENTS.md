@@ -3,7 +3,9 @@
 ## Project Structure & Modules
 - `main/`: entrypoint (`app_main`) wires HAL bring-up, LVGL registration, the keypad bus, navigation, and service startup.
 - `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins, keypad address and zone count live in each board's `include/hardware.h`.
-- Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT), `components/diag` (in-RAM log ring).
+- Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT).
+- Diagnostics: `components/diag` (in-RAM log ring, high rate), `components/evlog` (flash event log, low rate), `components/ota` (updates). Bus traffic goes to RAM and events go to flash -- never the other way round, or the flash wears out in about a year.
+- Partition tables are per-board (`partitions_ota_4mb.csv`, `partitions_ota_16mb.csv`); changing them means a full erase, so batch any such change.
 - Application modules: `components/ui` (LVGL screens + `ui_nav` router), `components/wifi`, `components/storage`; public headers sit in each module's `include/` subdir.
 - `NX-8-alarm/` is the upstream ESP8266 reference firmware, kept as documentation for the bus protocol and wiring. It is not built.
 - `include/` for project-wide headers, `lib/` or `managed_components/` for vendor deps, and `test/` for PlatformIO-based tests.

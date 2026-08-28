@@ -150,9 +150,14 @@ a byte at a time — see the notes in `components/nx8_bus/nx8_bus.c`.
 A quiet bus and a misread bus look identical without these: both simply produce
 no state changes.
 
-Recent log output is also kept in a RAM ring (`CONFIG_NX8_LOG_RING_BYTES`,
-8 KB by default) and readable from **View log** on the same screen. RAM rather
-than flash deliberately — see the note in `components/diag/diag.h`.
+Recent log output is kept in a RAM ring (`CONFIG_NX8_LOG_RING_BYTES`, 8 KB by
+default), readable from **Log** on the same screen.
+
+**Events** is the other half: arming, alarms, bus silence, network changes,
+restarts and crashes go to the `evlog` flash partition and survive a power cut.
+That split is deliberate — tracing is a few KB per second and would wear the
+flash out in about a year, whereas a few events a day will outlive the
+hardware.
 
 ## Build and flash
 
@@ -161,6 +166,59 @@ pio run -e hosyond_esp32_s3_2_8            # compile
 pio run -t upload -e hosyond_esp32_s3_2_8  # flash
 pio device monitor -b 115200               # serial console
 ```
+
+The first flash after the OTA layout landed needs a full erase, because the
+partition table moved and NVS with it:
+
+```
+pio run -t erase -e hosyond_esp32_s3_2_8
+pio run -t upload -e hosyond_esp32_s3_2_8
+```
+
+Wi-Fi, broker and alarm code all have to be entered again afterwards.
+
+### Partitions
+
+Two tables, because the boards differ:
+
+| | ESP32 (4 MB) | ESP32-S3 (16 MB) |
+|---|---|---|
+| table | `partitions_ota_4mb.csv` | `partitions_ota_16mb.csv` |
+| app slots | 2 x 1728 KB | 2 x 3 MB |
+| core dump | 64 KB | 128 KB |
+| event log | 128 KB | 256 KB |
+
+The S3 leaves ~9.5 MB unallocated on purpose, so anything added later does not
+move what already exists and force another erase.
+
+### Updating over the air
+
+Publish a firmware URL to the update topic:
+
+```
+mosquitto_pub -t 'nx8/<node>/ota/set' -m 'http://192.168.1.5:8000/firmware.bin'
+```
+
+Progress appears on `nx8/<node>/ota/state` and as an *Update* sensor in Home
+Assistant. Plain `http://` is allowed because the realistic source is a file
+server on the same LAN.
+
+The image is written to the inactive slot and the device restarts into it. If
+the new firmware fails to reach the point in `app_main` where it marks itself
+valid, the bootloader falls back to the previous one on the next boot, so a bad
+build cannot strand a wall-mounted device.
+
+### After a crash
+
+`esp_reset_reason()` and any core dump are recorded at start-up: on screen under
+Diagnostics, in the event log, and in the serial log. To decode a dump against
+the build that produced it:
+
+```
+espcoredump.py -p /dev/ttyUSB0 info_corefile .pio/build/<env>/firmware.elf
+```
+
+Keep the matching `firmware.elf` -- a dump is not much use without it.
 
 ## First run
 

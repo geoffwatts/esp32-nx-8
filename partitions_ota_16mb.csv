@@ -1,0 +1,17 @@
+# 16 MB layout for hosyond_esp32_s3_2_8 (ESP32-S3, 16 MB flash).
+#
+# Offsets are left blank so the generator lays them out and aligns the app
+# partitions to 64 KB. Ends at 0x680000 of 0x1000000; the remaining ~9.5 MB is
+# deliberately unallocated so anything added later does not move what exists
+# and force another erase.
+#
+# ota_0/ota_1 are 3 MB each against a current image of ~1.37 MB.
+#
+# Name,     Type, SubType,   Offset, Size,   Flags
+nvs,        data, nvs,       ,       32K,
+phy_init,   data, phy,       ,       4K,
+otadata,    data, ota,       ,       8K,
+coredump,   data, coredump,  ,       128K,
+evlog,      data, undefined, ,       256K,
+ota_0,      app,  ota_0,     ,       3M,
+ota_1,      app,  ota_1,     ,       3M,
