@@ -323,6 +323,44 @@ On acceptance the trailing bytes are not an echo — they are the contents of
 locations 42 and 43, the stored go-to-program code and its authorisation. A
 refusal returns what you sent with zero authority instead.
 
+### Programming mode is not required — verified
+
+**Location reads and writes need no credential and no mode.** A panel that has
+just refused a go-to-program code still serves reads and accepts writes from the
+same address, immediately afterwards:
+
+```
+08 d0 c8 | 01 01 99 99 00      go to program, code 999900
+c0 70    | 00 99 99 00 00 00   REFUSED
+08 a0 c8 | 00 27               read location 39
+c0 e0 08 | 00 27 00 23 …       answered anyway
+```
+
+Writing works the same way. Location 38 was taken 3 → 4 → 3 and read back at
+each step, with the panel having refused the code moments before.
+
+This is the sharpest form of the property already recorded for arming: **physical
+access to the bus is equivalent to full installer access.** Anything that can
+pull the data line low can read and rewrite every setting on the panel —
+reporting destinations, zone types, user code locations — without knowing any
+code.
+
+Including the go-to-program code itself. Location 42 holds it in the clear, and
+reads of it are answered like any other:
+
+```
+08 a0 c8 | 00 2a               read location 42
+c0 e0 08 | 00 2a 00 05 60 00 … 500600
+```
+
+So the installer code is not a secret from anything already on the wire; it only
+gates the *keypad*. A device on the bus never needs it.
+
+Practically, that means this firmware sends no "enter programming mode" message
+at all. It gained nothing, and inferring programming mode from a read succeeding
+— which proves nothing, as the capture above shows — is what led to the exit key
+being sent when the panel was not in programming mode. That key is the Away key.
+
 ### Reading and writing a location — verified
 
 One message type carries all of it, `0x60`, with the address deciding direction

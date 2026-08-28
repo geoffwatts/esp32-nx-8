@@ -233,16 +233,15 @@ void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
 
 /* ------------------------------------------------- installer programming */
 
-/**
- * Ask the panel to enter installer programming.
+/*
+ * There is deliberately no "enter programming mode" here.
  *
- * @param code  the go-to-program code, four or six digits. Not stored: it is
- *              packed into the message and the caller's copy is the only one.
+ * Reads and writes do not need it: a panel that has just refused a
+ * go-to-program code still serves and accepts them. And the key that leaves
+ * programming mode is the Away key, so sending it on a mistaken belief about
+ * the panel's state arms the house -- which it did, twice, before this was
+ * understood.
  */
-esp_err_t nx8_prog_enter(const char *code);
-
-/** Leave installer programming (the Exit key, twice). */
-esp_err_t nx8_prog_exit(void);
 
 /**
  * Read one programming location.

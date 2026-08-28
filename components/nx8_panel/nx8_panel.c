@@ -1373,51 +1373,24 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
     return ESP_OK;
 }
 
-esp_err_t nx8_prog_enter(const char *code) {
-    uint8_t body[5];
-    if (!code) return ESP_ERR_INVALID_ARG;
-
-    size_t n = strlen(code);
-    if (n != 4 && n != 6) return ESP_ERR_INVALID_ARG;
-
-    body[0] = 0x01; /* function: go to program */
-    body[1] = 0x01; /* partition mask */
-    body[2] = body[3] = body[4] = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (code[i] < 0x30 || code[i] > 0x39) return ESP_ERR_INVALID_ARG;
-        uint8_t d = (uint8_t)(code[i] - 0x30);
-        body[2 + i / 2] |= (uint8_t)((i & 1) ? (d << 4) : d);
-    }
-
-    s_prog_active = false;
-    evlog_add(EVLOG_BUS, "programming mode requested");
-    return prog_queue(0xd0, body, sizeof(body));
-}
-
-esp_err_t nx8_prog_exit(void) {
-    /*
-     * This device does not leave programming mode. It cannot do so safely.
-     *
-     * The key that leaves programming mode is 0xd1 index 0x02, and that is the
-     * same key as Away: the panel decides which it means from a mode we cannot
-     * observe from here. Sending it while the panel is not in programming mode
-     * does not exit anything, it arms the house.
-     *
-     * Gating it on our own belief about the panel's mode was tried and is not
-     * enough. On the run that produced this comment the panel had accepted the
-     * go-to-program code (0x70 came back 0xff), location reads were answering,
-     * every check we had said "in programming mode" -- and the exit key still
-     * started an exit delay, in the same second the console reported leaving
-     * programming mode.
-     *
-     * So the belief is not the problem; automating a context-dependent key is.
-     * Leaving programming mode is a keypad action now, taken by somebody who
-     * can see what the panel is doing. Costing a walk to the panel is a better
-     * outcome than arming an alarm nobody asked to arm.
-     */
-    s_prog_active = false;
-    return ESP_ERR_NOT_SUPPORTED;
-}
+/*
+ * Neither entering nor leaving programming mode exists here any more, because
+ * neither was ever doing anything.
+ *
+ * Location reads and writes do not require programming mode. Verified against a
+ * live NX-6V2 by submitting a go-to-program code the panel refuses -- its 0x70
+ * reply came back 0x00 for refused -- and then reading and writing locations
+ * anyway. Both worked. The panel serves configuration to any address that asks,
+ * in any mode, with no credential.
+ *
+ * That mattered for safety, not just tidiness. The old code inferred "we are in
+ * programming mode" from a location read succeeding, which proves nothing, and
+ * then sent the exit key on that basis. The exit key is the Away key. It armed
+ * the house twice.
+ *
+ * So the request is not sent, the exit is not sent, and nothing needs to track
+ * a mode the panel does not require us to be in.
+ */
 
 const char *nx8_panel_error_text(esp_err_t err) {
     switch (err) {

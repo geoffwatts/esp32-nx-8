@@ -94,8 +94,7 @@ static void cmd_help(bool authed) {
     out("  tz <posix>          set timezone, e.g. EST5EDT,M3.2.0,M11.1.0\r\n");
     out("  secrets on|off      show user codes in the bus trace, in clear;\r\n");
     out("                      resets to off when you disconnect\r\n");
-    out("  enable <code>       installer programming; the code is not stored\r\n");
-    out("  disable             leave programming mode\r\n");
+    out("  unlock / lock       allow or forbid writes in this session\r\n");
     out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
     out("  prog read <loc>     show a programming location\r\n");
@@ -309,37 +308,32 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
     } else if (!*authed) {
         /* Everything past this point changes configuration. */
         out("'%s' needs a login first\r\n", cmd);
-    } else if (!strcmp(cmd, "enable")) {
-        if (argc < 2) {
-            out("usage: enable <go-to-program code>\r\n"
-                "The code is not stored anywhere; it is packed into the message\r\n"
-                "and forgotten. Leave with 'disable'.\r\n");
-        } else {
-            esp_err_t err = nx8_prog_enter(argv[1]);
-            if (err != ESP_OK) {
-                out("could not request programming mode: %s\r\n", esp_err_to_name(err));
-            } else {
-                *prog = true;
-                out("programming mode requested. The panel does not report\r\n"
-                    "acceptance here -- try 'prog read 23' to find out.\r\n");
-            }
-        }
-    } else if (!strcmp(cmd, "disable")) {
-        nx8_prog_exit();
-        *prog = false;
-        out("Forgotten here -- but the panel may still be in programming mode.\r\n"
-            "Press Exit twice on the keypad to leave it.\r\n"
+    } else if (!strcmp(cmd, "unlock")) {
+        /*
+         * A local interlock, and honest about being one. The panel does not
+         * require anything to read or write its configuration -- it serves both
+         * to any address, in any mode, with no credential -- so this exists
+         * only so that rewriting an alarm panel's settings takes a deliberate
+         * second step rather than a single mistyped command.
+         */
+        *prog = true;
+        out("Writes unlocked for this session.\r\n"
             "\r\n"
-            "This device will not send that key. It is the same key as Away,\r\n"
-            "and the panel decides which it means from a state we cannot see;\r\n"
-            "sending it at the wrong moment arms the panel instead of exiting.\r\n");
+            "This is a guard in this device, not in the panel. The panel serves\r\n"
+            "and accepts configuration from anything on the bus without asking\r\n"
+            "for a code -- including the go-to-program code itself, in location\r\n"
+            "42. Nothing here is protecting the panel; it protects you from a\r\n"
+            "typo.\r\n");
+    } else if (!strcmp(cmd, "lock")) {
+        *prog = false;
+        out("writes locked\r\n");
     } else if (!strcmp(cmd, "prog")) {
         if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set"))) {
             out("usage: prog read <location>\r\n"
                 "       prog set <location> <segment> <value>\r\n"
                 "Segments are 1-based, as the manual numbers them.\r\n");
-        } else if (!*prog) {
-            out("not in programming mode -- use 'enable <code>' first\r\n");
+        } else if (!*prog && !strcmp(argv[1], "set")) {
+            out("writes are locked -- 'unlock' first\r\n");
         } else if (!strcmp(argv[1], "read")) {
             nx8_prog_location_t loc;
             int n = atoi(argv[2]);
@@ -371,8 +365,10 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                     out("  WARNING: the %s manual says %d segment%s of %s.\r\n",
                         nx8_model_name(model), d->segments, d->segments == 1 ? "" : "s",
                         d->type == 2 ? "numerical data" : "feature bits");
-                    out("  The panel disagrees. Check 'model' -- the wrong panel\r\n"
-                        "  family mislabels every location.\r\n");
+                    out("  The panel disagrees. Usually that means the wrong panel\r\n"
+                        "  family is selected -- check 'model' -- but the manuals are\r\n"
+                        "  not always right either: this panel reports location 42 as\r\n"
+                        "  feature bits where its manual calls it numerical.\r\n");
                 }
 
                 for (int i = 0; i < loc.segments; i++) {
@@ -568,11 +564,6 @@ static void netcli_task(void *arg) {
         s_client_fd = fd;
         serve_client();
         s_client_fd = -1;
-
-        /* Deliberately does not transmit -- see nx8_prog_exit(). A dropped
-         * socket used to press the Away key here, on every session, whether or
-         * not programming had ever been entered. */
-        nx8_prog_exit();
 
         /* Revealing codes is a deliberate, supervised act. It does not outlive
          * the session that asked for it. */
