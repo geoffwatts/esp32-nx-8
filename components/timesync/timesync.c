@@ -47,6 +47,18 @@ esp_err_t timesync_start(void) {
 
     esp_err_t err = esp_netif_sntp_init(&cfg);
     if (err != ESP_OK) {
+        /* Asking for the DHCP-provided server needs CONFIG_LWIP_DHCP_GET_NTP_SRV,
+         * and without it init fails outright rather than degrading -- which is
+         * how this shipped once with no clock at all. Fall back to the
+         * configured server so a missing option costs accuracy, not the
+         * feature. */
+        ESP_LOGW(TAG, "sntp init with DHCP servers failed (%s); using %s only",
+                 esp_err_to_name(err), CONFIG_NX8_SNTP_SERVER);
+        cfg.server_from_dhcp = false;
+        cfg.renew_servers_after_new_IP = false;
+        err = esp_netif_sntp_init(&cfg);
+    }
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "sntp init failed: %s", esp_err_to_name(err));
         return err;
     }
