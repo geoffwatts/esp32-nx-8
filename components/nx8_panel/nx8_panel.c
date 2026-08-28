@@ -349,12 +349,24 @@ static void parse_partition(void) {
     if (stable) {
         s_target = s_currentstate;
         if (s_first_status) {
-            /* Adopt whatever the panel is doing rather than fighting it. */
+            /* Adopt whatever the panel is doing rather than fighting it. Not
+             * guarded like the resets below: this fires once, on the first
+             * status message after boot, and arming is refused outright for the
+             * first NX8_ARM_GRACE_MS regardless. */
             s_new_target = s_currentstate;
             s_first_status = false;
         }
         if (s_acked_target >= 0) {
-            s_new_target = s_currentstate;
+            /*
+             * The command we sent was acknowledged and the panel has settled,
+             * so stop asking for it -- but only if it is still what is being
+             * asked for. This runs on the receive task while a user request can
+             * land from the UI, MQTT or the console at any moment, and
+             * overwriting one here dropped it with no error and no log entry.
+             * Comparing first keeps the intent ("retire the target I completed")
+             * without touching a target somebody has since replaced.
+             */
+            if (s_new_target == s_acked_target) s_new_target = s_currentstate;
             s_acked_target = NX8_ACK_STABLE;
         }
     } else if (s_acked_target == NX8_ACK_STABLE) {
@@ -870,7 +882,10 @@ static void abandon_target(int want, const char *why) {
     evlog_add(EVLOG_ERROR, "gave up on target %d: %s", want, why);
     ESP_LOGE(TAG, "giving up on target %d after %d attempts: %s",
              want, s_attempts, why);
-    s_new_target = s_currentstate;
+    /* Same rule as everywhere else that retires a target from a background
+     * task: giving up on what we were asked for must not discard what we are
+     * being asked for now. */
+    if (s_new_target == want) s_new_target = s_currentstate;
     s_acked_target = NX8_ACK_STABLE;
     s_attempts = 0;
 }
@@ -904,7 +919,9 @@ static void nx8_send_task(void *arg) {
             case NX8_SEND_NOTHING:
                 continue;
             case NX8_SEND_CLEAR_TARGET:
-                s_new_target = s_currentstate;
+                /* `want` was read at the top of this iteration; a request that
+                 * arrived since is newer than the decision being acted on. */
+                if (s_new_target == want) s_new_target = s_currentstate;
                 s_attempts = 0;
                 continue;
             case NX8_SEND_GIVE_UP:
