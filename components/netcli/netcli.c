@@ -322,9 +322,15 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             }
         }
     } else if (!strcmp(cmd, "disable")) {
-        nx8_prog_exit();
+        esp_err_t err = nx8_prog_exit();
         *prog = false;
-        out("left programming mode\r\n");
+        if (err == ESP_ERR_INVALID_STATE) {
+            out("was not in programming mode; nothing sent.\r\n"
+                "The exit key is the Away key -- pressing it outside\r\n"
+                "programming mode arms the panel, so it is not sent blind.\r\n");
+        } else {
+            out("left programming mode\r\n");
+        }
     } else if (!strcmp(cmd, "prog")) {
         if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set"))) {
             out("usage: prog read <location>\r\n"

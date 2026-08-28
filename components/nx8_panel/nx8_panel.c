@@ -121,6 +121,17 @@ static size_t s_prog_tx_len;
 static SemaphoreHandle_t s_prog_done;
 static nx8_prog_location_t s_prog_reply;
 static bool s_prog_reply_valid;
+/*
+ * Whether the panel has been *proved* to be in programming mode, by answering a
+ * location read since the last nx8_prog_enter().
+ *
+ * This gates the exit, and it has to. Leaving programming mode is the Exit key,
+ * and on a NetworX keypad Exit and Away are the same key: the panel decides
+ * what it means from the mode it is in. Sending it when we are not in
+ * programming mode does not exit anything -- it arms the house. Which is
+ * exactly what happened, on every console disconnect, until this existed.
+ */
+static volatile bool s_prog_active;
 static uint8_t s_cmd_stay[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01};
 static uint8_t s_cmd_away[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x02, 0x01};
 static uint8_t s_cmd_off[8] = {NX8_PANEL_ADDR, 0xd0, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01, 0, 0, 0};
@@ -1273,6 +1284,9 @@ esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *o
     if (!s_prog_reply_valid) return ESP_ERR_INVALID_RESPONSE;
     if (s_prog_reply.location != location) return ESP_ERR_INVALID_RESPONSE;
 
+    /* The panel answered a programming read, so it is in programming mode.
+     * Nothing else establishes that, and the exit key is unsafe without it. */
+    s_prog_active = true;
     *out = s_prog_reply;
     return ESP_OK;
 }
@@ -1285,9 +1299,12 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
      * locations and a stale copy would put stale bytes back into them. */
     ESP_RETURN_ON_ERROR(nx8_prog_read(module, location, &loc), TAG, "read before write");
 
-    uint8_t before = loc.data[segment >= 0 && segment < NX8_PROG_WINDOW ? segment : 0];
     if (!nx8_prog_set_segment(&loc, segment, value)) return ESP_ERR_INVALID_ARG;
-    if (before == value) return ESP_OK; /* nothing to do, and nothing to verify */
+
+    /* No short circuit when the value is already what was asked for. Skipping
+     * the write there returned success without writing anything, and the
+     * console reported it as "verified" -- which is precisely the claim it
+     * could not make. Writing it and reading it back costs one bus slot. */
 
     int n = nx8_prog_build_write(&loc, body);
     if (n < 0) return ESP_ERR_INVALID_STATE;
@@ -1332,6 +1349,9 @@ esp_err_t nx8_prog_enter(const char *code) {
     s_prog_tx_len = 2 + sizeof(body);
     xSemaphoreGive(s_cmd_mutex);
 
+    /* Requested, not achieved: only a successful read proves the panel took
+     * the code, and until then the exit key must not be sent. */
+    s_prog_active = false;
     evlog_add(EVLOG_BUS, "programming mode requested");
     return ESP_OK;
 }
@@ -1339,10 +1359,23 @@ esp_err_t nx8_prog_enter(const char *code) {
 esp_err_t nx8_prog_exit(void) {
     uint8_t msg[5] = {NX8_PANEL_ADDR, 0xd1, s_cfg.keypad_addr, 0x02, 0x01};
 
+    /*
+     * Only when we know the panel is in programming mode. Outside it this key
+     * arms Away, so an unguarded exit -- fired from the console's disconnect
+     * path, on every session, whether or not programming was ever entered --
+     * silently armed the house.
+     */
+    if (!s_prog_active) {
+        ESP_LOGD(TAG, "not in programming mode; not sending the exit key");
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_prog_active = false;
+
     xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
     memcpy(s_prog_tx, msg, sizeof(msg));
     s_prog_tx_len = sizeof(msg);
     xSemaphoreGive(s_cmd_mutex);
+    evlog_add(EVLOG_BUS, "left programming mode");
     return ESP_OK;
 }
 
