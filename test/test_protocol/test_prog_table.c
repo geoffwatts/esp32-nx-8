@@ -1,0 +1,113 @@
+/*
+ * The programming location tables, and the reason there are two of them.
+ *
+ * The NX-8 and NX-6V2 do not share a location map. Decoding a location against
+ * the wrong manual mislabels it, and writing to it changes a setting nobody
+ * asked to change -- on a live alarm panel, with no undo.
+ */
+
+#include <string.h>
+
+#include <unity.h>
+
+#include "nx8_panel/nx8_prog_table.h"
+
+/*
+ * Shapes this firmware has actually read back from an NX-6V2. The panel states
+ * each location's segment count and data type in its descriptor byte, so these
+ * are not transcribed from the manual -- they are what the hardware said, and
+ * they are what the extracted table has to agree with.
+ */
+static const struct {
+    uint8_t location;
+    uint8_t segments;
+    uint8_t type;
+} VERIFIED_NX6V2[] = {
+    {23, 5, 0}, {25, 8, 2}, {26, 8, 0}, {27, 8, 2}, {28, 8, 0},
+    {37, 7, 0}, {38, 1, 2}, {39, 1, 0}, {40, 14, 2}, {41, 1, 0},
+};
+
+void test_table_matches_what_the_panel_reported(void) {
+    for (unsigned i = 0; i < sizeof(VERIFIED_NX6V2) / sizeof(VERIFIED_NX6V2[0]); i++) {
+        const nx8_prog_desc_t *d =
+            nx8_prog_describe(NX8_MODEL_NX6V2, VERIFIED_NX6V2[i].location);
+
+        TEST_ASSERT_NOT_NULL(d);
+        TEST_ASSERT_EQUAL_UINT8(VERIFIED_NX6V2[i].segments, d->segments);
+        TEST_ASSERT_EQUAL_UINT8(VERIFIED_NX6V2[i].type, d->type);
+    }
+}
+
+/* Spot checks with names, so a mangled extraction is visible rather than just
+ * structurally plausible. */
+void test_known_nx6v2_locations(void) {
+    const nx8_prog_desc_t *d = nx8_prog_describe(NX8_MODEL_NX6V2, 38);
+    TEST_ASSERT_NOT_NULL(d);
+    TEST_ASSERT_NOT_NULL(strstr(d->name, "winger")); /* Swinger shutdown count */
+
+    d = nx8_prog_describe(NX8_MODEL_NX6V2, 40);
+    TEST_ASSERT_NOT_NULL(d);
+    TEST_ASSERT_EQUAL_UINT8(14, d->segments);
+}
+
+/* The whole reason the tables are separate. */
+void test_the_two_panels_disagree(void) {
+    int n6, n8;
+    nx8_prog_table(NX8_MODEL_NX6V2, &n6);
+    nx8_prog_table(NX8_MODEL_NX8, &n8);
+
+    TEST_ASSERT_GREATER_THAN_INT(20, n6);
+    TEST_ASSERT_GREATER_THAN_INT(20, n8);
+    TEST_ASSERT_NOT_EQUAL(n6, n8);
+
+    /* Location 24 is entry/exit times on the NX-6V2. Whatever the NX-8 calls
+     * location 24, it is not that, so the two tables must not be interchanged. */
+    const nx8_prog_desc_t *a = nx8_prog_describe(NX8_MODEL_NX6V2, 24);
+    const nx8_prog_desc_t *b = nx8_prog_describe(NX8_MODEL_NX8, 24);
+    if (a && b) TEST_ASSERT_TRUE(strcmp(a->name, b->name) != 0);
+}
+
+void test_every_entry_is_plausible(void) {
+    for (int m = 0; m <= 1; m++) {
+        int n;
+        const nx8_prog_desc_t *t = nx8_prog_table((nx8_model_t)m, &n);
+        for (int i = 0; i < n; i++) {
+            /* A location with no segments, or more than the panel's own
+             * descriptor nibble can express, means a botched extraction. */
+            TEST_ASSERT_GREATER_THAN_UINT8(0, t[i].segments);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT8(20, t[i].segments);
+            TEST_ASSERT_TRUE(t[i].type == 0 || t[i].type == 2);
+            TEST_ASSERT_NOT_NULL(t[i].name);
+            TEST_ASSERT_TRUE(strlen(t[i].name) > 2);
+        }
+    }
+}
+
+void test_table_is_sorted_and_unique(void) {
+    for (int m = 0; m <= 1; m++) {
+        int n;
+        const nx8_prog_desc_t *t = nx8_prog_table((nx8_model_t)m, &n);
+        for (int i = 1; i < n; i++) {
+            TEST_ASSERT_GREATER_THAN_UINT8(t[i - 1].location, t[i].location);
+        }
+    }
+}
+
+void test_unknown_locations_return_null(void) {
+    TEST_ASSERT_NULL(nx8_prog_describe(NX8_MODEL_NX6V2, 250));
+    TEST_ASSERT_NULL(nx8_prog_describe(NX8_MODEL_NX8, 250));
+}
+
+void test_model_names_round_trip(void) {
+    nx8_model_t m;
+
+    TEST_ASSERT_TRUE(nx8_model_from_string("nx-8", &m));
+    TEST_ASSERT_EQUAL_INT(NX8_MODEL_NX8, m);
+    TEST_ASSERT_TRUE(nx8_model_from_string("NX6V2", &m));
+    TEST_ASSERT_EQUAL_INT(NX8_MODEL_NX6V2, m);
+    TEST_ASSERT_FALSE(nx8_model_from_string("nx-16", &m));
+    TEST_ASSERT_FALSE(nx8_model_from_string(NULL, &m));
+
+    TEST_ASSERT_EQUAL_STRING("NX-8", nx8_model_name(NX8_MODEL_NX8));
+    TEST_ASSERT_EQUAL_STRING("NX-6V2", nx8_model_name(NX8_MODEL_NX6V2));
+}

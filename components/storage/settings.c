@@ -166,6 +166,25 @@ bool settings_save_tz(const char *tz) {
     return commit();
 }
 
+bool settings_save_model(int model) {
+    if (!s_ready) return false;
+
+    esp_err_t err = nvs_set_u8(nvs, "panel_model", (uint8_t)model);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    if (err != ESP_OK) ESP_LOGE(TAG, "could not store panel model: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+int settings_load_model(void) {
+    uint8_t v = 0;
+
+    /* Absent means NX-6V2, which is the panel this was developed against. The
+     * console reports it either way, so a wrong default is visible rather than
+     * silently shaping how every location is read. */
+    if (!s_ready || nvs_get_u8(nvs, "panel_model", &v) != ESP_OK) return 0;
+    return (int)v;
+}
+
 void settings_clear_code(void) {
     if (!s_ready) return;
     nvs_erase_key(nvs, "alarm_code");

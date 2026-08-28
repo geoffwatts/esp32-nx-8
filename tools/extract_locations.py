@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""
+Pull the programming location tables out of the NetworX installation manuals.
+
+The two panels do not share a location map -- the NX-8 puts partition features
+at locations 26 to 36 where the NX-6V2 puts them at 23 and 24 -- so writing to a
+location decoded against the wrong manual writes to the wrong setting. Each
+table is therefore extracted from its own manual and tagged with which.
+
+Both manuals state the segment count and data type in prose, in slightly
+different shapes:
+
+    NX-8      LOCATION 4 - EVENTS REPORTED TO PHONE # 1 (2 segments, feature
+              selection data)
+    NX-6V2    Location 4 - Phone 1 events reported
+              Location 4 has two segments of feature selection data.
+
+Emitted as C so the firmware carries no parsing and no manual text.
+"""
+
+import re
+import sys
+
+WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+         "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+         "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+         "sixteen": 16, "twenty": 20}
+
+
+def count(word):
+    word = word.strip().lower()
+    if word.isdigit():
+        return int(word)
+    return WORDS.get(word)
+
+
+def kind(text):
+    """0 = feature-selection bitmap, 2 = numerical, matching the wire."""
+    t = text.lower()
+    if "feature" in t:
+        return 0
+    if "numeric" in t:
+        return 2
+    return None
+
+
+def clean(name):
+    name = re.sub(r"\s+", " ", name).strip(" .-")
+    # Manual headings are shouty in one book and sentence case in the other.
+    if name.isupper():
+        name = name.title()
+    return name.replace("#", "").replace("  ", " ").strip()
+
+
+def parse_nx8(text):
+    out = {}
+    pat = re.compile(
+        r"^\s*LOCATION\s+(\d+)\s*[-–]\s*(.+?)\s*\((\d+|\w+)\s+segments?"
+        r"(?:,| of)\s*([^)]*?)\s*data\)", re.M | re.I)
+    for m in pat.finditer(text):
+        loc, name, n, dtype = int(m.group(1)), m.group(2), m.group(3), m.group(4)
+        n, k = count(n), kind(dtype)
+        if n is None or k is None:
+            continue
+        out.setdefault(loc, (clean(name), n, k))
+    return out
+
+
+def parse_nx6(text):
+    names, shapes = {}, {}
+    # Most headings are "Location 4 - Phone 1 events reported"; a few omit the
+    # dash ("Location 1 Phone 1 account code"), which otherwise left the entry
+    # named after its own number.
+    for m in re.finditer(r"^Location (\d+)\s*(?:-\s*)?(\S.*)$", text, re.M):
+        names.setdefault(int(m.group(1)), clean(m.group(2)))
+    pat = re.compile(r"^Location (\d+) has (\d+|\w+) segments? of ([^.]*?) data",
+                     re.M | re.I)
+    for m in pat.finditer(text):
+        n, k = count(m.group(2)), kind(m.group(3))
+        if n is not None and k is not None:
+            shapes.setdefault(int(m.group(1)), (n, k))
+    return {loc: (names.get(loc, "location %d" % loc), n, k)
+            for loc, (n, k) in shapes.items()}
+
+
+def emit(name, table):
+    print("static const nx8_prog_desc_t %s[] = {" % name)
+    for loc in sorted(table):
+        nm, n, k = table[loc]
+        nm = nm[:38]
+        print('    {%3d, %2d, %d, "%s"},' % (loc, n, k, nm.replace('"', "'")))
+    print("};")
+
+
+if __name__ == "__main__":
+    nx6 = parse_nx6(open("/tmp/nx6.txt", errors="replace").read())
+    nx8 = parse_nx8(open("/tmp/nx8.txt", errors="replace").read())
+
+    if "--stats" in sys.argv:
+        print("NX-6V2: %d locations" % len(nx6), file=sys.stderr)
+        print("NX-8  : %d locations" % len(nx8), file=sys.stderr)
+        both = set(nx6) & set(nx8)
+        differ = [l for l in sorted(both) if nx6[l][0].lower() != nx8[l][0].lower()]
+        print("shared: %d, of which %d have different names" % (len(both), len(differ)),
+              file=sys.stderr)
+        for l in differ[:12]:
+            print("   %3d  NX-6V2 %-34s | NX-8 %s" % (l, nx6[l][0][:34], nx8[l][0][:34]),
+                  file=sys.stderr)
+        sys.exit(0)
+
+    emit("s_desc_nx6v2", nx6)
+    print()
+    emit("s_desc_nx8", nx8)

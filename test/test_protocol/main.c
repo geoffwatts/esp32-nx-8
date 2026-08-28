@@ -115,6 +115,14 @@ void test_refuses_to_edit_the_neighbours(void);
 void test_segment_bounds_follow_the_location(void);
 void test_an_unedited_round_trip_is_byte_identical(void);
 
+void test_table_matches_what_the_panel_reported(void);
+void test_known_nx6v2_locations(void);
+void test_the_two_panels_disagree(void);
+void test_every_entry_is_plausible(void);
+void test_table_is_sorted_and_unique(void);
+void test_unknown_locations_return_null(void);
+void test_model_names_round_trip(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -202,6 +210,14 @@ int main(void) {
     RUN_TEST(test_refuses_to_edit_the_neighbours);
     RUN_TEST(test_segment_bounds_follow_the_location);
     RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
+
+    RUN_TEST(test_table_matches_what_the_panel_reported);
+    RUN_TEST(test_known_nx6v2_locations);
+    RUN_TEST(test_the_two_panels_disagree);
+    RUN_TEST(test_every_entry_is_plausible);
+    RUN_TEST(test_table_is_sorted_and_unique);
+    RUN_TEST(test_unknown_locations_return_null);
+    RUN_TEST(test_model_names_round_trip);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);

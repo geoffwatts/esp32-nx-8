@@ -73,6 +73,17 @@ bool settings_save_code(const char *code);
 void settings_clear_code(void);
 
 /**
+ * Which panel family is on the other end of the bus.
+ *
+ * Decides which programming location table is used, and the two do not agree:
+ * the NX-8 documents locations 26 to 36 as partition features where the NX-6V2
+ * documents 23 and 24. A wrong answer mislabels every location and, on a write,
+ * changes something other than what was asked for. Defaults to NX-6V2 (0).
+ */
+bool settings_save_model(int model);
+int settings_load_model(void);
+
+/**
  * @brief Password for the network console's settings commands.
  *
  * Diagnostics are readable without it. Changing Wi-Fi or broker settings is

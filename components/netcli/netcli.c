@@ -22,6 +22,7 @@
 #include "nx8_panel/nx8_panel.h"
 #include "nx8_panel/nx8_survey.h"
 #include "ota/ota.h"
+#include "nx8_panel/nx8_prog_table.h"
 #include "storage/settings.h"
 #include "timesync/timesync.h"
 #include "wifi/wifi.h"
@@ -95,6 +96,8 @@ static void cmd_help(bool authed) {
     out("                      resets to off when you disconnect\r\n");
     out("  enable <code>       installer programming; the code is not stored\r\n");
     out("  disable             leave programming mode\r\n");
+    out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
+    out("  locations [text]    list documented locations, optionally filtered\r\n");
     out("  prog read <loc>     show a programming location\r\n");
     out("  prog set <loc> <seg> <val>   change one segment, then verify it\r\n");
     out("  reboot\r\n");
@@ -349,15 +352,44 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                         "we are being polled.\r\n");
                 }
             } else {
-                out("location %u  %s  %d segment%s\r\n", loc.location,
+                nx8_model_t model = (nx8_model_t)settings_load_model();
+                const nx8_prog_desc_t *d = nx8_prog_describe(model, loc.location);
+
+                out("location %u  %s\r\n", loc.location, d ? d->name : "(not in the manual)");
+                out("  %s, %d segment%s\r\n",
                     loc.type == NX8_PROG_NUMERIC ? "numerical" : "feature bits",
                     loc.segments, loc.segments == 1 ? "" : "s");
-                for (int i = 0; i < loc.segments; i++) {
-                    out("  segment %-2d = %3u  0x%02x\r\n", i + 1, loc.data[i], loc.data[i]);
+
+                /*
+                 * The panel states each location's shape in its descriptor
+                 * byte, so the table can be checked against the panel rather
+                 * than trusted. A disagreement almost always means the wrong
+                 * panel family is selected, which would mislabel every location
+                 * and misdirect every write.
+                 */
+                if (d && (d->segments != loc.segments || d->type != loc.type)) {
+                    out("  WARNING: the %s manual says %d segment%s of %s.\r\n",
+                        nx8_model_name(model), d->segments, d->segments == 1 ? "" : "s",
+                        d->type == 2 ? "numerical data" : "feature bits");
+                    out("  The panel disagrees. Check 'model' -- the wrong panel\r\n"
+                        "  family mislabels every location.\r\n");
                 }
-                out("  (tail, belonging to the locations after this one:");
+
+                for (int i = 0; i < loc.segments; i++) {
+                    if (loc.type == NX8_PROG_NUMERIC) {
+                        out("  segment %-2d = %3u\r\n", i + 1, loc.data[i]);
+                    } else {
+                        out("  segment %-2d = 0x%02x  bits on:", i + 1, loc.data[i]);
+                        if (!loc.data[i]) out(" none");
+                        for (int b = 0; b < 8; b++) {
+                            if (loc.data[i] & (1 << b)) out(" %d", b + 1);
+                        }
+                        out("\r\n");
+                    }
+                }
+                out("  tail (locations after this one):");
                 for (int i = loc.segments; i < NX8_PROG_WINDOW; i++) out(" %02x", loc.data[i]);
-                out(")\r\n");
+                out("\r\n");
             }
         } else {
             int n = atoi(argv[2]);
@@ -381,6 +413,39 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                 if (err != ESP_OK) out("  %s\r\n", esp_err_to_name(err));
             }
         }
+    } else if (!strcmp(cmd, "model")) {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+        if (argc < 2) {
+            int n;
+            nx8_prog_table(model, &n);
+            out("panel model %s  (%d documented locations)\r\n",
+                nx8_model_name(model), n);
+            out("change with: model nx-6v2 | nx-8\r\n");
+        } else if (!nx8_model_from_string(argv[1], &model)) {
+            out("unknown model; use nx-6v2 or nx-8\r\n");
+        } else if (!settings_save_model((int)model)) {
+            out("could not store the panel model\r\n");
+        } else {
+            out("panel model is now %s\r\n", nx8_model_name(model));
+            evlog_add(EVLOG_NET, "panel model set to %s", nx8_model_name(model));
+        }
+    } else if (!strcmp(cmd, "locations")) {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+        int n;
+        const nx8_prog_desc_t *t = nx8_prog_table(model, &n);
+        const char *filter = argc > 1 ? argv[1] : NULL;
+        int shown = 0;
+
+        out("%s programming locations", nx8_model_name(model));
+        if (filter) out(" matching \"%s\"", filter);
+        out("\r\n");
+        for (int i = 0; i < n; i++) {
+            if (filter && !strcasestr(t[i].name, filter)) continue;
+            out("  %3u  %-2d %-8s %s\r\n", t[i].location, t[i].segments,
+                t[i].type == 2 ? "numeric" : "bits", t[i].name);
+            shown++;
+        }
+        out("%d of %d\r\n", shown, n);
     } else if (!strcmp(cmd, "secrets")) {
         if (argc < 2) {
             out("secrets are %s\r\n", nx8_panel_trace_secrets() ? "SHOWN" : "hidden");

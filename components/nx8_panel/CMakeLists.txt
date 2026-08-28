@@ -2,6 +2,7 @@ idf_component_register(
         SRCS
           "nx8_panel.c"
           "nx8_logic.c"
+          "nx8_prog_table.c"
           "nx8_survey.c"
         INCLUDE_DIRS
           "include"
