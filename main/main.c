@@ -10,6 +10,7 @@
 #include "hal_common/hal.h"
 #include "hardware.h"
 
+#include "diag/diag.h"
 #include "ha_mqtt/ha_mqtt.h"
 #include "nx8_panel/nx8_panel.h"
 #include "storage/settings.h"
@@ -84,6 +85,14 @@ void app_main(void) {
      * connector used to return from app_main before the bus was ever started,
      * so the alarm reported the keypad missing over a cosmetic fault.
      */
+
+    /* ---- 0. Log capture ----
+     * First, so start-up problems below are in the buffer to read back later
+     * from the screen. */
+    esp_err_t diag_err = diag_init(CONFIG_NX8_LOG_RING_BYTES);
+    if (diag_err != ESP_OK) {
+        ESP_LOGW(TAG, "log capture unavailable: %s", esp_err_to_name(diag_err));
+    }
 
     /* ---- 1. Storage ---- */
     esp_err_t ret = nvs_flash_init();

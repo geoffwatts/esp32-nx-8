@@ -16,4 +16,5 @@ idf_component_register(
           wifi
           nx8_panel
           ha_mqtt
+          diag
 )

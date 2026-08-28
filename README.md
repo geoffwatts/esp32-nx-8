@@ -83,16 +83,76 @@ module once enrolled.
 
 ### Enrolling on the panel
 
-1. Watch the serial log with `nx8_bus`/`nx8_panel` at debug level and note which
-   keypad addresses the panel already polls. Each poll looks like `1c0 10 ...`,
-   where `c0` is the address. Addresses go up in steps of 8.
-2. Pick a free one and set `NX8_KEYPAD_ADDR` (default `0xd8`).
+The firmware is completely passive until it is enrolled: the send task has
+nothing to ask for at boot, and it only answers messages addressed to
+`NX8_KEYPAD_ADDR`, which the panel will not send until enrolment. So it is safe
+to wire it in and watch first.
+
+1. Turn on **Settings -> Diagnostics & log -> Trace bus traffic**, or call
+   `nx8_panel_set_trace(true)`. Every message on the bus is then logged at INFO
+   in the reference firmware's format:
+
+   ```
+      49      7637: 1c0 10 d0 91  (keypad c0)
+      12      7649: 108 44 00 4c a0
+      52     11989: 1c8 10 d8 a1  (keypad c8)
+      33     12022: 100 18 00 ...  partition
+   ```
+
+   Columns are the gap since the previous message in ms, uptime in ms, then the
+   symbols. The first prints as three hex digits because its ninth bit marks the
+   start of a message; its low byte is the destination address.
+
+2. **Note which addresses the panel polls.** Above, `c0` and `c8` are taken, so
+   the next free slot is `d0`. Addresses go up in steps of 8. Set
+   `NX8_KEYPAD_ADDR` in `hardware.h` to a free one — the default is `0xd8`.
+   An address collision produces no error of any kind; two keypads simply answer
+   the same poll. This log is the only way to check.
+
 3. Enter and exit the panel's program mode. Enrolment takes about 12 seconds,
-   during which the panel pings every address and records what answers.
+   during which the panel pings every address and records what answers. You
+   should then see `POLL for us` lines with an `acked in N ms` annotation.
+
+4. **Check that acknowledgement time.** It is the number that decides whether
+   enrolment holds — see "Receive latency" below. If the Service LED lights or
+   the keypads sound, that is the panel deciding this keypad is missing.
 
 If the device is later unplugged, the panel reports "expander troubled" and may
 sound the keypads. Program location 39, option 8 disables that sounder; the
 service LED still lights.
+
+### Receive latency
+
+Reception is driven by the RMT peripheral, which only hands decoded symbols up
+when the line has been idle for `NX8_RX_IDLE_NS` (4 ms) or its buffer fills. A
+supervision poll therefore reaches the parser some milliseconds after its last
+stop bit, where the ESP8266 reference decoded byte-by-byte in a GPIO interrupt
+and replied in about 1 ms.
+
+Whether that matters depends on how long your panel waits, which is why the
+trace reports `acked in N ms`. If those numbers are comfortably inside the gap
+between polls, nothing needs doing. If the panel starts reporting the keypad
+missing, the fix is to move reception onto the hardware UART, which can deliver
+a byte at a time — see the notes in `components/nx8_bus/nx8_bus.c`.
+
+### Diagnostics
+
+**Settings -> Diagnostics & log** shows live counters without a serial cable:
+
+| Counter | What a rising number means |
+|---|---|
+| CRC failures | Bit time or RX polarity is wrong — the bus is being *heard* but misread |
+| Truncated / Resyncs | Messages cut short; framing or timing trouble |
+| Polls missed | Supervision polls we failed to answer — the panel will flag the keypad |
+| Framing errors, Queue overruns | Low-level decode trouble in `nx8_bus` |
+| TX timeouts, RX restarts | The transmit path stalled, or reception had to be recovered |
+
+A quiet bus and a misread bus look identical without these: both simply produce
+no state changes.
+
+Recent log output is also kept in a RAM ring (`CONFIG_NX8_LOG_RING_BYTES`,
+8 KB by default) and readable from **View log** on the same screen. RAM rather
+than flash deliberately — see the note in `components/diag/diag.h`.
 
 ## Build and flash
 

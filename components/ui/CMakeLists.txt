@@ -7,6 +7,8 @@ idf_component_register(
           "screens/screen_settings.c"
           "screens/screen_mqtt_setup.c"
           "screens/screen_code_setup.c"
+          "screens/screen_diagnostics.c"
+          "screens/screen_log.c"
           "screens/screen_wifi_connect.c"
           "screens/screen_wifi_list.c"
           "screens/screen_wifi_password.c"
@@ -18,5 +20,7 @@ idf_component_register(
           wifi
           storage
           nx8_panel
+          nx8_bus
+          diag
           ha_mqtt
 )

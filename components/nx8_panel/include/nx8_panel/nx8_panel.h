@@ -121,6 +121,42 @@ esp_err_t nx8_panel_disarm(void);
 /** Human-readable reason for a failed arm/disarm call, for the UI to show. */
 const char *nx8_panel_error_text(esp_err_t err);
 
+/**
+ * @brief Log every message seen on the bus, in the reference firmware's format.
+ *
+ *     <gap_ms> <uptime_ms>: <addr> <type> <payload...>  <note>
+ *      49      7637: 1c0 10 d0 91
+ *      12      7649: 108 44 00 4c a0  ack
+ *
+ * The first symbol prints as three digits because its ninth bit marks the
+ * start of a message; its low byte is the destination address. That is what
+ * the enrolment procedure needs: it shows which keypad addresses the panel
+ * already polls, so NX8_KEYPAD_ADDR can be set to a free one. A collision
+ * produces no error of any kind, so there is no other way to check.
+ *
+ * Messages addressed to other keypads are included -- the whole point.
+ *
+ * Off by default. When on, output goes out at INFO so it needs no log-level
+ * changes, and it is verbose: a busy bus is tens of lines per second.
+ */
+void nx8_panel_set_trace(bool enable);
+
+bool nx8_panel_trace_enabled(void);
+
+/** Counters for the diagnostics screen. */
+typedef struct {
+    uint32_t messages;          /*!< complete messages parsed */
+    uint32_t crc_failures;      /*!< decoded but the checksum did not match */
+    uint32_t resyncs;           /*!< a message start arrived mid-message */
+    uint32_t timeouts;          /*!< a message stopped part-way through */
+    uint32_t poll_acks;         /*!< supervision polls answered */
+    uint32_t poll_ack_failures; /*!< ...and ones we failed to answer */
+    uint32_t commands_sent;
+    uint32_t commands_abandoned;
+} nx8_panel_diag_t;
+
+void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
+
 const char *nx8_arm_state_name(nx8_arm_state_t state);
 
 /** Home Assistant alarm_control_panel state string for the current mode. */

@@ -3,7 +3,7 @@
 ## Project Structure & Modules
 - `main/`: entrypoint (`app_main`) wires HAL bring-up, LVGL registration, the keypad bus, navigation, and service startup.
 - `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins, keypad address and zone count live in each board's `include/hardware.h`.
-- Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT).
+- Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT), `components/diag` (in-RAM log ring).
 - Application modules: `components/ui` (LVGL screens + `ui_nav` router), `components/wifi`, `components/storage`; public headers sit in each module's `include/` subdir.
 - `NX-8-alarm/` is the upstream ESP8266 reference firmware, kept as documentation for the bus protocol and wiring. It is not built.
 - `include/` for project-wide headers, `lib/` or `managed_components/` for vendor deps, and `test/` for PlatformIO-based tests.
@@ -20,6 +20,8 @@
 - Prefix public APIs with the module (`hal_`, `ui_`, `wifi_`, `settings_`, `nx8_`, `ha_`) and place headers in `components/<module>/include`.
 - Favor `ESP_ERROR_CHECK`, return `esp_err_t` for failures, and keep LVGL calls on the LVGL task/port where applicable. `ui_nav` takes `lvgl_port_lock()` for you; anything else touching widgets from another task must take it too.
 - Never block the `nx8_rx`/`nx8_tx` tasks on the network or the LVGL lock: an unanswered supervision poll trips the panel's service LED. Status observers run on `nx8_notify` for exactly this reason.
+- LVGL is built with `CONFIG_LV_OS_NONE`, so it does no locking of its own. Anything touching LVGL from another task must hold `lvgl_port_lock()` -- including `lv_async_call`, which allocates. Use `ui_nav_post()` rather than calling it directly.
+- When adding a bus behaviour, add a counter to `nx8_panel_diag_t` or `nx8_bus_stats_t` and a trace annotation. A failure that only shows up as "nothing happened" costs hours on real hardware.
 
 ## Testing Guidelines
 - PlatformIO Unity tests live under `test/` (e.g., `test_wifi.c`); keep tests hardware-aware and guard board-specific assumptions.

@@ -42,3 +42,8 @@ void ui_nav_show_settings(void);
 void ui_nav_show_mqtt_setup(void);
 
 void ui_nav_show_code_setup(void);
+
+/** Bus counters, the trace toggle, and a way into the log. */
+void ui_nav_show_diagnostics(void);
+
+void ui_nav_show_log(void);

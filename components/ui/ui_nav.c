@@ -8,6 +8,8 @@
 #include "lvgl.h"
 #include "ui/screens/screen_boot.h"
 #include "ui/screens/screen_code_setup.h"
+#include "ui/screens/screen_diagnostics.h"
+#include "ui/screens/screen_log.h"
 #include "ui/screens/screen_mqtt_setup.h"
 #include "ui/screens/screen_panel.h"
 #include "ui/screens/screen_settings.h"
@@ -112,3 +114,7 @@ void ui_nav_show_settings(void) { screen_switch(&screen_settings, NULL); }
 void ui_nav_show_mqtt_setup(void) { screen_switch(&screen_mqtt_setup, NULL); }
 
 void ui_nav_show_code_setup(void) { screen_switch(&screen_code_setup, NULL); }
+
+void ui_nav_show_diagnostics(void) { screen_switch(&screen_diagnostics, NULL); }
+
+void ui_nav_show_log(void) { screen_switch(&screen_log, NULL); }

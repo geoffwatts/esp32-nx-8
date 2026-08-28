@@ -19,6 +19,7 @@ static void back_cb(lv_event_t *e) { ui_nav_show_panel(); }
 static void wifi_cb(lv_event_t *e) { ui_nav_show_wifi_list(); }
 static void mqtt_cb(lv_event_t *e) { ui_nav_show_mqtt_setup(); }
 static void code_cb(lv_event_t *e) { ui_nav_show_code_setup(); }
+static void diag_cb(lv_event_t *e) { ui_nav_show_diagnostics(); }
 
 static void add_row(lv_obj_t *list, const char *key, const char *value) {
     lv_obj_t *row = lv_obj_create(list);
@@ -95,6 +96,8 @@ static void create(void *arg) {
                         mqtt_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(lv_list_add_button(list, LV_SYMBOL_KEYBOARD, "Alarm code"),
                         code_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(lv_list_add_button(list, LV_SYMBOL_LIST, "Diagnostics & log"),
+                        diag_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back = lv_button_create(scr);
     lv_obj_set_size(back, LV_PCT(100), 40);

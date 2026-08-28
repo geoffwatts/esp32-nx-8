@@ -1,6 +1,8 @@
 #include "nx8_panel/nx8_panel.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_check.h"
@@ -91,9 +93,64 @@ static SemaphoreHandle_t s_cmd_mutex;
 /* Attempts made at the current target; reset once it is acknowledged. */
 static int s_attempts;
 
-/* Supervision polls we failed to answer -- the panel's view of whether this
- * keypad exists depends entirely on these. */
-static uint32_t s_poll_ack_failures;
+static nx8_panel_diag_t s_diag;
+
+/* ------------------------------------------------------------------ trace */
+
+static bool s_trace;
+
+/* One message is accumulated here and flushed as a single log line, so the
+ * bytes of a message stay together rather than being interleaved with whatever
+ * else is logging. */
+static char s_trace_line[160];
+static size_t s_trace_len;
+static int64_t s_trace_prev_us;
+
+void nx8_panel_set_trace(bool enable) {
+    s_trace = enable;
+    ESP_LOGI(TAG, "bus trace %s", enable ? "ON" : "off");
+}
+
+bool nx8_panel_trace_enabled(void) { return s_trace; }
+
+static void trace_flush(void) {
+    if (!s_trace_len) return;
+    ESP_LOGI(TAG, "%s", s_trace_line);
+    s_trace_len = 0;
+}
+
+/** Append to the message being traced, if there is one. */
+static void trace_note(const char *fmt, ...) {
+    if (!s_trace || !s_trace_len || s_trace_len >= sizeof(s_trace_line) - 2) return;
+
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) s_trace_len += (size_t)n < sizeof(s_trace_line) - s_trace_len
+                                  ? (size_t)n : sizeof(s_trace_line) - s_trace_len - 1;
+}
+
+static void trace_symbol(uint16_t sym) {
+    if (!s_trace) return;
+
+    if (sym & 0x100) {
+        /* Ninth bit set: a new message begins, so the previous one is done. */
+        trace_flush();
+
+        int64_t now = esp_timer_get_time();
+        int64_t gap_ms = s_trace_prev_us ? (now - s_trace_prev_us) / 1000 : 0;
+        s_trace_prev_us = now;
+
+        int n = snprintf(s_trace_line, sizeof(s_trace_line), "%5lld %9lld: %03x",
+                         (long long)gap_ms, (long long)(now / 1000), sym);
+        s_trace_len = n > 0 ? (size_t)n : 0;
+    } else if (s_trace_len && s_trace_len < sizeof(s_trace_line) - 4) {
+        int n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len,
+                         " %02x", sym);
+        if (n > 0) s_trace_len += (size_t)n;
+    }
+}
 
 /* Receive-side scratch, owned by the receive task. */
 static uint8_t s_msg[NX8_MSG_MAX];
@@ -283,11 +340,14 @@ static void expire_zones(void) {
  */
 static bool next_symbol(uint16_t *out, TickType_t timeout) {
     if (s_have_pushback) {
+        /* Already traced when it was first read. */
         *out = s_pushback;
         s_have_pushback = false;
         return true;
     }
-    return nx8_bus_read(out, timeout) == ESP_OK;
+    if (nx8_bus_read(out, timeout) != ESP_OK) return false;
+    trace_symbol(*out);
+    return true;
 }
 
 /**
@@ -298,10 +358,16 @@ static bool next_symbol(uint16_t *out, TickType_t timeout) {
 static bool read_payload(int from, int to) {
     for (int i = from; i < to; i++) {
         uint16_t sym;
-        if (!next_symbol(&sym, pdMS_TO_TICKS(500))) return false;
+        if (!next_symbol(&sym, pdMS_TO_TICKS(500))) {
+            s_diag.timeouts++;
+            trace_note("  <- timed out");
+            return false;
+        }
         if (sym & 0x100) {
             s_pushback = sym;
             s_have_pushback = true;
+            s_diag.resyncs++;
+            trace_note("  <- truncated");
             return false;
         }
         s_msg[i] = (uint8_t)sym;
@@ -312,19 +378,33 @@ static bool read_payload(int from, int to) {
 /** Read the two trailing CRC bytes and verify them over s_msg[0..len). */
 static bool crc_ok(int len) {
     if (!read_payload(len, len + 2)) return false;
+
     uint16_t crc = nx8_bus_crc(s_msg, len);
-    return s_msg[len] == (crc & 0xff) && s_msg[len + 1] == (crc >> 8);
+    if (s_msg[len] == (crc & 0xff) && s_msg[len + 1] == (crc >> 8)) {
+        s_diag.messages++;
+        return true;
+    }
+
+    /* Worth calling out separately from a timeout or a lost sync: a steady
+     * stream of CRC failures means the bit time or the RX polarity is wrong,
+     * whereas silence means the wiring is. Both used to look identical. */
+    s_diag.crc_failures++;
+    trace_note("  <- CRC FAIL (want %02x %02x)", crc & 0xff, crc >> 8);
+    return false;
 }
 
 static void handle_status_message(void) {
     switch (s_msg[1]) {
         case 0x04: /* triggered zones */
+            trace_note("  zones");
             if (read_payload(2, 8) && crc_ok(8)) parse_zones();
             break;
         case 0x07: /* bypassed zones */
+            trace_note("  bypass");
             if (read_payload(2, 8) && crc_ok(8)) parse_bypass();
             break;
         case 0x18: /* partition status */
+            trace_note("  partition");
             if (!read_payload(2, 10)) break;
             if (s_msg[2] == 0) {
                 if (crc_ok(10)) parse_partition();
@@ -352,16 +432,25 @@ static void handle_status_message(void) {
 static void handle_message_for_us(void) {
     switch (s_msg[1]) {
         case 0x10: { /* supervision poll -- an unanswered one trips the panel's service LED */
+            trace_note("  POLL for us");
             if (!crc_ok(2)) break;
+
+            int64_t t0 = esp_timer_get_time();
             esp_err_t err = nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
             if (err != ESP_OK) {
-                s_poll_ack_failures++;
+                s_diag.poll_ack_failures++;
                 ESP_LOGW(TAG, "could not answer supervision poll (%" PRIu32 " so far): %s",
-                         s_poll_ack_failures, esp_err_to_name(err));
+                         s_diag.poll_ack_failures, esp_err_to_name(err));
+                break;
             }
+            s_diag.poll_acks++;
+            /* How long the panel waited for us is the number that decides
+             * whether enrolment holds; see the RX-latency note in the README. */
+            trace_note("  acked in %lld ms", (long long)((esp_timer_get_time() - t0) / 1000));
             break;
         }
         case 0x40: /* our last command was accepted */
+            trace_note("  ACK for us");
             if (crc_ok(2)) xSemaphoreGive(s_acked);
             break;
         case 0x70: /* PIN echo */
@@ -433,6 +522,11 @@ static void nx8_receive_task(void *arg) {
             handle_status_message();
         } else if (s_msg[0] == s_cfg.keypad_addr) {
             handle_message_for_us();
+        } else {
+            /* Traffic for another keypad. We cannot decode its length, so the
+             * rest of it arrives as stray symbols -- which is fine, and is
+             * exactly what makes the address survey work. */
+            trace_note("  (keypad %02x)", s_msg[0]);
         }
 
         expire_zones();
@@ -443,6 +537,7 @@ static void nx8_receive_task(void *arg) {
 
 /** Give up on the pending command and stop asking for it. */
 static void abandon_target(int want, const char *why) {
+    s_diag.commands_abandoned++;
     ESP_LOGE(TAG, "giving up on target %d after %d attempts: %s",
              want, s_attempts, why);
     s_new_target = s_currentstate;
@@ -524,6 +619,7 @@ static void nx8_send_task(void *arg) {
          * this command before it has even been sent. */
         xSemaphoreTake(s_acked, 0);
 
+        s_diag.commands_sent++;
         esp_err_t err = nx8_bus_send(cmd, cmd_len);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "target %d attempt %d failed to transmit: %s",
@@ -697,6 +793,10 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
 
     ESP_LOGI(TAG, "panel up: keypad address 0x%02x, %d zones", s_cfg.keypad_addr, s_cfg.zone_count);
     return ESP_OK;
+}
+
+void nx8_panel_get_diag(nx8_panel_diag_t *out_diag) {
+    if (out_diag) *out_diag = s_diag;
 }
 
 const char *nx8_panel_error_text(esp_err_t err) {
