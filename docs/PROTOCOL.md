@@ -200,13 +200,16 @@ The echo is byte-identical whether the code is accepted or refused: three refuse
 codes produced three echoes of exactly this shape. It says nothing about the
 outcome, only about what was submitted.
 
-**Both `0x70` and `0xd0` carry user code material.** `0x70` travels panel →
+**Three message types carry code material: `0x70`, `0xd0` and `0x60`.** `0x70` travels panel →
 keypad and `0xd0` keypad → panel, and it is the second that carries the code a
 human just typed. This firmware redacts both from traces by default, because
 those lines reach a log ring readable over the network console; for `0xd0` it
 blanks only the two packed code bytes, leaving the function byte visible, since
 that byte distinguishes a disarm from a request to enter programming and is not
-a secret. `secrets on` at the console lifts the redaction for one session.
+a secret. `0x60` carries a window into the panel's configuration memory, and
+location 42 in that memory is the go-to-program code, so its eight data bytes are
+blanked while the flags, location number and size byte stay readable.
+`secrets on` at the console lifts all of it for one session.
 
 ## Messages a keypad sends
 

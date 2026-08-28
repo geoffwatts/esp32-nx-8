@@ -101,6 +101,10 @@ void test_idle_flushes_against_the_idle_level(void);
 void test_idle_with_nothing_in_flight_emits_nothing(void);
 void test_idle_is_polarity_independent(void);
 
+void test_location_data_is_hidden_but_its_identity_is_not(void);
+void test_a_read_request_is_printed_whole(void);
+void test_the_program_code_in_a_location_window_is_hidden(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -175,6 +179,9 @@ int main(void) {
     RUN_TEST(test_long_form_code_bytes_are_hidden_but_the_function_is_not);
     RUN_TEST(test_short_form_code_bytes_shift_with_the_header);
     RUN_TEST(test_no_code_byte_is_ever_left_visible);
+    RUN_TEST(test_location_data_is_hidden_but_its_identity_is_not);
+    RUN_TEST(test_a_read_request_is_printed_whole);
+    RUN_TEST(test_the_program_code_in_a_location_window_is_hidden);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);

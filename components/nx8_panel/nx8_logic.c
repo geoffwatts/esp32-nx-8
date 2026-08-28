@@ -153,6 +153,21 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to) {
             *from = hdr + 2;
             *to = hdr + 4;
             break;
+        case 0x60:
+            /*
+             * Programming location data, either direction. The eight data bytes
+             * are a window into the panel's configuration memory, and some of
+             * that memory is code material: location 42 is the go-to-program
+             * code, and the window that starts at location 41 reaches it.
+             *
+             * Blank the data and keep the three bytes that identify it -- the
+             * read/write flags, the location number and its type/size byte --
+             * so a trace still shows which location was touched and which way
+             * it went, which is the part worth reading and none of it secret.
+             */
+            *from = hdr + 3;
+            *to = NX8_TRACE_HIDE_TO_END;
+            break;
         default:
             break;
     }
