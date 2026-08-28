@@ -179,10 +179,26 @@ has to hold the state itself.
 |---|---|---|---|
 | `0x10` | 4 | Supervision poll | verified |
 | `0x40` | 4 | Command acknowledged | from upstream |
-| `0x70` | 10 | PIN echo / programming feedback | verified to exist, payload unread |
+| `0x70` | 10 | PIN echo | verified |
 
-`0x70` is also what the panel sends back when a keypad requests installer
-programming — see below. Its payload has not been decoded.
+### `0x70` — PIN echo, verified
+
+Six payload bytes: `00 <code_1_2> <code_3_4> <code_5_6> 00 00`. The panel
+**echoes the code a keypad has just submitted straight back to it**. That is what
+makes this the most sensitive message on the bus, and why its payload is redacted
+from traces by default.
+
+Captured on a live NX-6v2, where `91 65 00` is the code 195600:
+
+```
+08 d0 c0 | 01 01 91 65 00      keypad → panel, go to program, code 195600
+c0 70    | 00 91 65 00 00 00   panel → keypad, echoing it back
+08 40                          keypad → panel, acknowledged
+```
+
+The echo is byte-identical whether the code is accepted or refused: three refused
+codes produced three echoes of exactly this shape. It says nothing about the
+outcome, only about what was submitted.
 
 **Both `0x70` and `0xd0` carry user code material.** `0x70` travels panel →
 keypad and `0xd0` keypad → panel, and it is the second that carries the code a
@@ -197,7 +213,7 @@ a secret. `secrets on` at the console lifts the redaction for one session.
 | Message | Meaning | Status |
 |---|---|---|
 | `08 44 00` | Poll reply | verified |
-| `08 40 00` | PIN echo acknowledgement | from upstream |
+| `08 40` | PIN echo acknowledgement | verified (two bytes, not three) |
 | `08 96 08 02 00 01 7f` | Heartbeat; long form of type `0x16`, payload `02 00 01 7f`. A real keypad emits one every ~3 s | verified framing, unknown meaning |
 
 ### Commands
