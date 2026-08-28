@@ -12,3 +12,8 @@ managed_components
 # Upstream ESP8266 reference firmware, kept locally for comparison. The parts
 # the docs reference (schematic, NX6v2 notes) are vendored under docs/.
 NX-8-alarm
+
+# Flashable build output. Regenerate it rather than committing it; note that
+# "dist" alone does not match "dist.zip".
+dist/
+dist*.zip

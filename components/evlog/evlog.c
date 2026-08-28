@@ -19,6 +19,14 @@ static const char *TAG = "evlog";
 #define EVLOG_MAGIC 0x4c38584eUL /* "NX8L" */
 #define RECORDS_PER_SECTOR (SPI_FLASH_SEC_SIZE / sizeof(evlog_record_t))
 
+/*
+ * Records read per flash access. A whole sector is 64 records -- 4 KB -- which
+ * is more stack than the main task has (CONFIG_ESP_MAIN_TASK_STACK_SIZE is
+ * 3584 by default), and evlog_init() runs there. Read in small bites so this
+ * is callable from any task.
+ */
+#define READ_CHUNK 8
+
 /* Deep enough to absorb a burst (a boot writes several), shallow enough that a
  * stuck writer cannot eat much RAM. */
 #define QUEUE_DEPTH 16
@@ -44,15 +52,18 @@ static bool record_valid(const evlog_record_t *rec) {
  * partition costs a few tens of milliseconds once, at start-up.
  */
 static void scan(void) {
-    evlog_record_t block[RECORDS_PER_SECTOR];
+    evlog_record_t block[READ_CHUNK];
     uint32_t best_seq = 0;
     bool found = false;
 
-    for (uint32_t base = 0; base < s_slots; base += RECORDS_PER_SECTOR) {
-        if (esp_partition_read(s_part, base * sizeof(evlog_record_t), block, sizeof(block)) != ESP_OK) {
+    for (uint32_t base = 0; base < s_slots; base += READ_CHUNK) {
+        uint32_t n = s_slots - base < READ_CHUNK ? s_slots - base : READ_CHUNK;
+
+        if (esp_partition_read(s_part, base * sizeof(evlog_record_t), block,
+                               n * sizeof(evlog_record_t)) != ESP_OK) {
             continue;
         }
-        for (uint32_t i = 0; i < RECORDS_PER_SECTOR && base + i < s_slots; i++) {
+        for (uint32_t i = 0; i < n; i++) {
             if (!record_valid(&block[i])) continue;
             s_stored++;
             if (!found || block[i].seq > best_seq) {
@@ -147,18 +158,21 @@ void evlog_add(evlog_type_t type, const char *fmt, ...) {
 }
 
 int evlog_read(evlog_record_t *out, int max) {
-    evlog_record_t block[RECORDS_PER_SECTOR];
+    evlog_record_t block[READ_CHUNK];
     int count = 0;
 
     if (!s_part || !out || max <= 0) return 0;
 
     /* Keep the newest `max` by sequence number, inserting each in order so the
      * caller gets them oldest-first without a second pass. */
-    for (uint32_t base = 0; base < s_slots; base += RECORDS_PER_SECTOR) {
-        if (esp_partition_read(s_part, base * sizeof(evlog_record_t), block, sizeof(block)) != ESP_OK) {
+    for (uint32_t base = 0; base < s_slots; base += READ_CHUNK) {
+        uint32_t n = s_slots - base < READ_CHUNK ? s_slots - base : READ_CHUNK;
+
+        if (esp_partition_read(s_part, base * sizeof(evlog_record_t), block,
+                               n * sizeof(evlog_record_t)) != ESP_OK) {
             continue;
         }
-        for (uint32_t i = 0; i < RECORDS_PER_SECTOR && base + i < s_slots; i++) {
+        for (uint32_t i = 0; i < n; i++) {
             if (!record_valid(&block[i])) continue;
 
             if (count == max && block[i].seq <= out[0].seq) continue;

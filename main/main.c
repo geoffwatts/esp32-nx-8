@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -60,14 +61,19 @@ static void report_last_run(void) {
     evlog_add(EVLOG_BOOT, "%s, fw %s", reset_reason_name(reason), app ? app->version : "?");
 
     if (esp_core_dump_image_check() == ESP_OK) {
-        esp_core_dump_summary_t summary;
-        if (esp_core_dump_get_summary(&summary) == ESP_OK) {
+        /* On the heap, not the stack: the summary carries a backtrace array,
+         * and this runs on the main task, whose stack is modest. ESP-IDF's own
+         * documentation for this call allocates it the same way. */
+        esp_core_dump_summary_t *summary = malloc(sizeof(*summary));
+
+        if (summary && esp_core_dump_get_summary(summary) == ESP_OK) {
             ESP_LOGE(TAG, "core dump from previous run: task '%s' pc 0x%08" PRIx32,
-                     summary.exc_task, summary.exc_pc);
-            evlog_add(EVLOG_CRASH, "%s pc=0x%08" PRIx32, summary.exc_task, summary.exc_pc);
+                     summary->exc_task, summary->exc_pc);
+            evlog_add(EVLOG_CRASH, "%s pc=0x%08" PRIx32, summary->exc_task, summary->exc_pc);
         } else {
             evlog_add(EVLOG_CRASH, "core dump present, unreadable");
         }
+        free(summary);
         /* Left in flash on purpose: `espcoredump.py info_corefile` can decode
          * it against the ELF long after the fact. */
     }
