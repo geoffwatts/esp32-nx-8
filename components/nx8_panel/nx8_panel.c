@@ -616,6 +616,7 @@ static void survey_start(const char *why) {
 }
 
 static void survey_tick(void) {
+    static int64_t last_check_us;
     int64_t now = esp_timer_get_time();
 
     if (s_surveying) {
@@ -623,6 +624,10 @@ static void survey_tick(void) {
         return;
     }
     if (!s_addr_committed) return;
+
+    /* Called from the message loop, so keep the common path free of locks. */
+    if (now - last_check_us < 5 * 1000 * 1000) return;
+    last_check_us = now;
 
     /*
      * Only suspect de-enrolment when the panel is demonstrably still
@@ -732,6 +737,7 @@ static void nx8_receive_task(void *arg) {
         }
 
         expire_zones();
+        survey_tick();
     }
 }
 
@@ -997,6 +1003,10 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     ESP_RETURN_ON_ERROR(nx8_bus_init(&s_cfg.bus), TAG, "bus init");
 
     s_ready = true;
+
+    /* Nothing stored means a fresh device: listen before answering, so the
+     * panel sees the bus exactly as it would without us. */
+    if (!s_addr_committed) survey_start("no address stored");
 
     /* Lowest of the three: observers may block on the LVGL lock or on MQTT. */
     BaseType_t ok = xTaskCreate(nx8_notify_task, "nx8_notify", 4096, NULL, 4, &s_notify_task);
