@@ -7,6 +7,7 @@
 #include "evlog/evlog.h"
 #include "lvgl.h"
 #include "ui/ui_nav.h"
+#include "timesync/timesync.h"
 #include "ui/ui_theme.h"
 
 static const char *TAG = "screen_events";
@@ -43,11 +44,9 @@ static void refresh(void) {
 
     size_t used = 0;
     for (int i = 0; i < count && used < cap - 1; i++) {
-        uint32_t h = records[i].uptime_s / 3600;
-        uint32_t m = (records[i].uptime_s / 60) % 60;
-        uint32_t sec = records[i].uptime_s % 60;
-        int n = snprintf(text + used, cap - used, "%lu:%02lu:%02lu %-6s %s\n",
-                         (unsigned long)h, (unsigned long)m, (unsigned long)sec,
+        char when[24];
+        timesync_format(records[i].unix_time, records[i].uptime_s, when, sizeof(when));
+        int n = snprintf(text + used, cap - used, "%s %-6s %s\n", when,
                          evlog_type_name((evlog_type_t)records[i].type), records[i].text);
         if (n <= 0) break;
         used += (size_t)n < cap - used ? (size_t)n : cap - used - 1;

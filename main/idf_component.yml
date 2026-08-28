@@ -1,3 +1,11 @@
+# Exact versions, not ranges.
+#
+# dependencies.lock is a per-target artefact -- it records `target: esp32` or
+# `target: esp32s3` and nothing else differs -- so building both boards
+# rewrote it every time and it churned in git. Pinning here gives the
+# reproducibility the lock file was providing, and the lock is now ignored.
+#
+# Bump these deliberately, then rebuild and test both boards.
 dependencies:
-  espressif/esp_lvgl_port: "^2.0.0"
-  lvgl/lvgl: "^9.4.0"
+  espressif/esp_lvgl_port: "2.7.0"
+  lvgl/lvgl: "9.4.0"

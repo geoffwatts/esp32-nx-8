@@ -12,6 +12,7 @@ idf_component_register(
           nx8_panel
           ha_mqtt
           storage
+          timesync
           wifi
           esp_system
 )

@@ -25,6 +25,7 @@ idf_component_register(
           nx8_bus
           diag
           evlog
+          timesync
           ota
           netcli
           esp_system

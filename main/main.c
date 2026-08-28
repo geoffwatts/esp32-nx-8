@@ -22,6 +22,7 @@
 #include "evlog/evlog.h"
 #include "netcli/netcli.h"
 #include "ota/ota.h"
+#include "timesync/timesync.h"
 #include "ha_mqtt/ha_mqtt.h"
 #include "nx8_panel/nx8_panel.h"
 #include "storage/settings.h"
@@ -142,6 +143,7 @@ static void start_console_if_ready(void) {
     static bool started;
 
     if (started || !s_link_up) return;
+    timesync_start();
     if (netcli_start(CONFIG_NX8_CONSOLE_PORT) == ESP_OK) {
         started = true;
         evlog_add(EVLOG_NET, "console on port %d", CONFIG_NX8_CONSOLE_PORT);

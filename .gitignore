@@ -13,6 +13,11 @@ managed_components
 # the docs reference (schematic, NX6v2 notes) are vendored under docs/.
 NX-8-alarm
 
+# Resolved by the component manager per target, so it flips between
+# "target: esp32" and "target: esp32s3" on every board switch and nothing else
+# changes. Exact versions are pinned in main/idf_component.yml instead.
+dependencies.lock
+
 # Flashable build output. Regenerate it rather than committing it; note that
 # "dist" alone does not match "dist.zip".
 dist/

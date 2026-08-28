@@ -1,0 +1,19 @@
+menu "NX-8 time"
+
+config NX8_SNTP_SERVER
+    string "SNTP server"
+    default "pool.ntp.org"
+    help
+        Fallback time server. A server offered by DHCP is preferred when the
+        network provides one.
+
+config NX8_DEFAULT_TIMEZONE
+    string "Default POSIX timezone"
+    default "EST5EDT,M3.2.0,M11.1.0"
+    help
+        POSIX TZ string, not an "America/New_York" style name -- the device
+        carries no zone database. The default is US Eastern. Change it at
+        runtime with the console's `tz` command; that setting is stored and
+        overrides this.
+
+endmenu

@@ -20,6 +20,7 @@ idf_component_register(
           evlog
           ota
           netcli
+          timesync
           app_update
           espcoredump
 )

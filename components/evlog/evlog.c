@@ -1,6 +1,7 @@
 #include "evlog/evlog.h"
 
 #include <stdarg.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,7 +17,10 @@
 
 static const char *TAG = "evlog";
 
-#define EVLOG_MAGIC 0x4c38584eUL /* "NX8L" */
+/* Bumped when unix_time was added: the field sits where text used to start, so
+ * records from the previous layout would decode as nonsense. A changed magic
+ * makes them simply invalid, which empties the log once. */
+#define EVLOG_MAGIC 0x4c38584fUL
 #define RECORDS_PER_SECTOR (SPI_FLASH_SEC_SIZE / sizeof(evlog_record_t))
 
 /*
@@ -138,9 +142,12 @@ esp_err_t evlog_init(void) {
 }
 
 void evlog_add(evlog_type_t type, const char *fmt, ...) {
+    time_t now = time(NULL);
     evlog_record_t rec = {
         .magic = EVLOG_MAGIC,
         .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+        /* Zero until SNTP lands, and read back as "unknown" rather than 1970. */
+        .unix_time = now > 1700000000 ? (uint32_t)now : 0,
         .type = (uint8_t)type,
     };
 

@@ -22,6 +22,7 @@
 #include "nx8_panel/nx8_panel.h"
 #include "ota/ota.h"
 #include "storage/settings.h"
+#include "timesync/timesync.h"
 #include "wifi/wifi.h"
 
 static const char *TAG = "netcli";
@@ -80,11 +81,13 @@ static void cmd_help(bool authed) {
     out("  log [n]             recent log output, newest last\r\n");
     out("  events [n]          events kept in flash, survives reboots\r\n");
     out("  trace on|off        log every message on the keypad bus\r\n");
+    out("  time                current time and timezone\r\n");
     out("\r\nConfiguration (needs login)\r\n");
     out("  login <password>    password is set on the touchscreen\r\n");
     out("  wifi <ssid> <pass>  store credentials and reconnect\r\n");
     out("  mqtt <uri> [u] [p]  store broker settings and reconnect\r\n");
     out("  update <url>        install firmware from a URL\r\n");
+    out("  tz <posix>          set timezone, e.g. EST5EDT,M3.2.0,M11.1.0\r\n");
     out("  reboot\r\n");
     out("  quit\r\n");
     out("\r\nArming, disarming and the alarm code are deliberately not available\r\n");
@@ -111,6 +114,9 @@ static void cmd_status(void) {
         wifi_get_ip(ip, sizeof(ip)) ? ip : "");
     out("broker    %s\r\n", ha_mqtt_state_text(ha_mqtt_get_state()));
     out("firmware  %s\r\n", ota_running_version());
+    char now[48];
+    timesync_now_string(now, sizeof(now));
+    out("time      %s\r\n", now);
     out("trace     %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
 }
 
@@ -180,7 +186,9 @@ static void cmd_events(int count) {
     int n = evlog_read(records, count);
     if (!n) out("(no events recorded)\r\n");
     for (int i = 0; i < n; i++) {
-        out("%6" PRIu32 "s %-6s %s\r\n", records[i].uptime_s,
+        char when[24];
+        timesync_format(records[i].unix_time, records[i].uptime_s, when, sizeof(when));
+        out("%-15s %-6s %s\r\n", when,
             evlog_type_name((evlog_type_t)records[i].type), records[i].text);
     }
     free(records);
@@ -224,6 +232,11 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             nx8_panel_set_trace(!strcmp(argv[1], "on"));
             out("trace %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
         }
+    } else if (!strcmp(cmd, "time")) {
+        char now[48];
+        timesync_now_string(now, sizeof(now));
+        out("time      %s\r\n", now);
+        out("timezone  %s\r\n", timesync_timezone());
     } else if (!strcmp(cmd, "login")) {
         if (!settings_have_console_pass()) {
             out("No console password is set. Set one under Settings -> Remote\r\n"
@@ -267,6 +280,16 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             out("stored; reconnecting to %s\r\n", cfg.uri);
             evlog_add(EVLOG_NET, "broker set from console");
             ha_mqtt_apply_config(&cfg);
+        }
+    } else if (!strcmp(cmd, "tz")) {
+        if (argc < 2) {
+            out("usage: tz <posix string>, e.g. EST5EDT,M3.2.0,M11.1.0\r\n");
+        } else if (timesync_set_timezone(argv[1]) != ESP_OK) {
+            out("could not set timezone\r\n");
+        } else {
+            char now[48];
+            timesync_now_string(now, sizeof(now));
+            out("timezone %s -> %s\r\n", timesync_timezone(), now);
         }
     } else if (!strcmp(cmd, "update")) {
         if (argc < 2) {

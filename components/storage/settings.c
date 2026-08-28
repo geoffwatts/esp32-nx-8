@@ -139,6 +139,13 @@ void settings_clear_console_pass(void) {
     commit();
 }
 
+bool settings_load_tz(char *tz) { return load_str("tz", tz, SETTINGS_TZ_LEN); }
+
+bool settings_save_tz(const char *tz) {
+    if (!save_str("tz", tz)) return false;
+    return commit();
+}
+
 void settings_clear_code(void) {
     if (!s_ready) return;
     nvs_erase_key(nvs, "alarm_code");

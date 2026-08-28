@@ -10,6 +10,7 @@
  *   mqtt_user, mqtt_pw  broker credentials, may be absent
  *   alarm_code          NetworX user code used to disarm
  *   cli_pass            password gating the network console's settings commands
+ *   tz                  POSIX timezone string for the wall clock
  *
  * The alarm code is stored in plain NVS. Anyone who can read the flash can
  * read it, so give this device its own low-privilege user code on the panel
@@ -23,6 +24,7 @@
 #define SETTINGS_MQTT_PASS_LEN 64
 #define SETTINGS_CODE_LEN 8
 #define SETTINGS_CONSOLE_PASS_LEN 33
+#define SETTINGS_TZ_LEN 48
 
 void settings_init(void);
 
@@ -81,3 +83,7 @@ bool settings_have_console_pass(void);
 bool settings_load_console_pass(char *pass);
 bool settings_save_console_pass(const char *pass);
 void settings_clear_console_pass(void);
+
+/** POSIX timezone string, e.g. "EST5EDT,M3.2.0,M11.1.0". */
+bool settings_load_tz(char *tz);
+bool settings_save_tz(const char *tz);

@@ -8,6 +8,10 @@
  * in about a year, so it lives in the RAM ring in `diag` instead. At a few
  * events a day this partition will outlive the hardware.
  *
+ * Each record carries both a wall-clock time and an uptime. Events written
+ * before SNTP has succeeded have no wall clock, and are shown as an offset
+ * rather than being given a fabricated date.
+ *
  * Records are fixed size and written round-robin, oldest overwritten. Writes
  * happen on a dedicated task: erasing a flash sector takes tens of
  * milliseconds, which is long enough to make the keypad bus miss a
@@ -19,7 +23,7 @@
 
 #include "esp_err.h"
 
-#define EVLOG_TEXT_MAX 50
+#define EVLOG_TEXT_MAX 46
 
 typedef enum {
     EVLOG_BOOT = 0, /*!< start-up, with the reset reason */
@@ -39,6 +43,7 @@ typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint32_t seq;      /*!< increases forever; identifies write order */
     uint32_t uptime_s; /*!< seconds since the boot that wrote this */
+    uint32_t unix_time;/*!< wall clock, or 0 if the clock was not yet set */
     uint8_t type;      /*!< evlog_type_t */
     uint8_t len;
     char text[EVLOG_TEXT_MAX];
