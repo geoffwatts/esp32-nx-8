@@ -1,5 +1,10 @@
 # Where each manual came from
 
+`NX-6V2-user.pdf` is the *user* manual rather than an installer one. It is here
+because the installer manuals document panel programming and say almost nothing
+about user codes -- the `*5` and `*6` flows, and how a code is deleted, are only
+written down here.
+
 Downloaded 2026-08-28. `SHA256SUMS` fixes the exact copies, so a replacement
 downloaded later can be checked against what the tables were generated from.
 
@@ -11,6 +16,7 @@ downloaded later can be checked against what the tables were generated from.
 | `NX-6V2.pdf` | I-NX6V2-IM-Rev-C, supplied by the project owner |
 | `NX-8.pdf` | https://www.thealarmstore.com/wp-content/uploads/2019/06/NX8-Install.pdf |
 | `NX-8E.pdf` | https://www.thealarmstore.com/wp-content/uploads/2019/06/NX8e-Install.pdf |
+| `NX-6V2-user.pdf` | https://support.alert360.com/wp-content/uploads/2020/08/NX6_V2_user_manual.pdf |
 | `NX-8V2.pdf` | https://www.thealarmstore.com/wp-content/uploads/2019/06/NX8v2-Install.pdf |
 
 The NX-8 table currently shipped was generated from a differently-formatted copy
