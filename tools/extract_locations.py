@@ -92,6 +92,65 @@ def emit(name, table):
     print("};")
 
 
+def parse_bits_nx6(text):
+    """NX-6V2: a "Segment N" heading, then "1. On enables quick arm." lines."""
+    out = {}
+    loc = None
+    for block in re.split(r"(?m)^(?=Location \d+)", text):
+        m = re.match(r"Location (\d+)", block)
+        if not m:
+            continue
+        loc = int(m.group(1))
+        for sm in re.finditer(r"^\s*Segment (\d+)[^\n]*\n((?:\s*\d+[.,][^\n]*\n)+)",
+                              block, re.M):
+            seg = int(sm.group(1))
+            for bm in re.finditer(r"^\s*(\d+)[.,]\s*(.+?)\s*$", sm.group(2), re.M):
+                bit = int(bm.group(1))
+                if 1 <= bit <= 8:
+                    out.setdefault((loc, seg, bit), bit_text(bm.group(2)))
+    return out
+
+
+def parse_bits_nx8(text):
+    """NX-8: a "Segment N:" heading, then "1 = Alarms and Alarm Restores." lines."""
+    out = {}
+    for block in re.split(r"(?mi)^(?=\s*LOCATION \d+)", text):
+        m = re.match(r"\s*LOCATION (\d+)", block, re.I)
+        if not m:
+            continue
+        loc = int(m.group(1))
+        seg = None
+        for line in block.splitlines():
+            sm = re.match(r"\s*Segment (\d+)\s*:?(.*)$", line)
+            if sm:
+                seg = int(sm.group(1))
+                line = sm.group(2)
+            if seg is None:
+                continue
+            bm = re.match(r"\s*(\d+)\s*=\s*(.+?)\s*$", line)
+            if bm:
+                bit = int(bm.group(1))
+                if 1 <= bit <= 8:
+                    out.setdefault((loc, seg, bit), bit_text(bm.group(2)))
+    return out
+
+
+def bit_text(t):
+    t = re.sub(r"\s+", " ", t).strip().rstrip(".")
+    # The NX-6V2 phrases every bit as "On enables X" / "On if X"; the prefix is
+    # the same for all of them and costs flash on a device with 345 KB spare.
+    t = re.sub(r"^On (?:enables|if|requires|disables)\s+", "", t, flags=re.I)
+    return t[:46]
+
+
+def emit_bits(name, bits):
+    print("static const nx8_prog_bit_t %s[] = {" % name)
+    for (loc, seg, bit) in sorted(bits):
+        txt = bits[(loc, seg, bit)].replace('\\', '').replace('"', "'")
+        print('    {%3d, %d, %d, "%s"},' % (loc, seg, bit, txt))
+    print("};")
+
+
 if __name__ == "__main__":
     nx6 = parse_nx6(open("/tmp/nx6.txt", errors="replace").read())
     nx8 = parse_nx8(open("/tmp/nx8.txt", errors="replace").read())
@@ -111,3 +170,7 @@ if __name__ == "__main__":
     emit("s_desc_nx6v2", nx6)
     print()
     emit("s_desc_nx8", nx8)
+    print()
+    emit_bits("s_bits_nx6v2", parse_bits_nx6(open("/tmp/nx6.txt", errors="replace").read()))
+    print()
+    emit_bits("s_bits_nx8", parse_bits_nx8(open("/tmp/nx8.txt", errors="replace").read()))

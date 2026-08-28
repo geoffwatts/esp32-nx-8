@@ -111,3 +111,41 @@ void test_model_names_round_trip(void) {
     TEST_ASSERT_EQUAL_STRING("NX-8", nx8_model_name(NX8_MODEL_NX8));
     TEST_ASSERT_EQUAL_STRING("NX-6V2", nx8_model_name(NX8_MODEL_NX6V2));
 }
+
+/*
+ * Bit meanings, checked against a segment this firmware has actually read.
+ * Location 23 segment 1 came back 0x77 from a live NX-6V2, and the keypad LEDs
+ * confirmed it independently: bits 1, 2, 3, 5, 6 and 7 on.
+ */
+void test_bit_names_match_the_manual(void) {
+    const char *b1 = nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 1);
+    const char *b4 = nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 4);
+    const char *b8 = nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 8);
+
+    TEST_ASSERT_NOT_NULL(b1);
+    TEST_ASSERT_NOT_NULL(strstr(b1, "quick arm"));
+    TEST_ASSERT_NOT_NULL(b4);
+    TEST_ASSERT_NOT_NULL(strstr(b4, "silent keypad panic"));
+    TEST_ASSERT_NOT_NULL(b8);
+    TEST_ASSERT_NOT_NULL(strstr(b8, "tamper"));
+}
+
+/* Location 39 bit 8 is the expander-troubled sounder -- the setting that
+ * decides whether this device's own bus behaviour makes the keypad complain. */
+void test_expander_trouble_bit_is_documented(void) {
+    const char *s = nx8_prog_bit_name(NX8_MODEL_NX6V2, 39, 1, 8);
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_NOT_NULL(strstr(s, "xpander"));
+}
+
+/* Both panels carry bit text, and it is not shared between them. */
+void test_both_panels_have_bit_text(void) {
+    TEST_ASSERT_NOT_NULL(nx8_prog_bit_name(NX8_MODEL_NX8, 4, 1, 1));
+    TEST_ASSERT_NOT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 1));
+}
+
+void test_undocumented_bits_return_null(void) {
+    TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 250, 1, 1));
+    TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 99));
+    TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 99, 1));
+}

@@ -35,6 +35,21 @@ const nx8_prog_desc_t *nx8_prog_table(nx8_model_t model, int *count);
 /** One location, or NULL if the manual does not document it. */
 const nx8_prog_desc_t *nx8_prog_describe(nx8_model_t model, uint8_t location);
 
+typedef struct {
+    uint8_t location;
+    uint8_t segment; /*!< 1-based, as the manual numbers them */
+    uint8_t bit;     /*!< 1-based, and the zone LED of the same number */
+    const char *name;
+} nx8_prog_bit_t;
+
+/**
+ * What one bit of a feature-selection segment does, or NULL if undocumented.
+ *
+ * Bit numbering follows the manual and the keypad: bit 1 is the least
+ * significant and lights zone LED 1.
+ */
+const char *nx8_prog_bit_name(nx8_model_t model, uint8_t location, int segment, int bit);
+
 /** "NX-6V2" or "NX-8". */
 const char *nx8_model_name(nx8_model_t model);
 

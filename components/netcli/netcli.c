@@ -379,12 +379,17 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                     if (loc.type == NX8_PROG_NUMERIC) {
                         out("  segment %-2d = %3u\r\n", i + 1, loc.data[i]);
                     } else {
-                        out("  segment %-2d = 0x%02x  bits on:", i + 1, loc.data[i]);
-                        if (!loc.data[i]) out(" none");
+                        out("  segment %d = 0x%02x\r\n", i + 1, loc.data[i]);
                         for (int b = 0; b < 8; b++) {
-                            if (loc.data[i] & (1 << b)) out(" %d", b + 1);
+                            const char *what =
+                                nx8_prog_bit_name(model, loc.location, i + 1, b + 1);
+                            bool on = (loc.data[i] & (1 << b)) != 0;
+                            /* Undocumented bits are still worth showing when
+                             * set: an unexpected one is a finding, not noise. */
+                            if (!what && !on) continue;
+                            out("      %d %-3s %s\r\n", b + 1, on ? "ON" : "off",
+                                what ? what : "(not in the manual)");
                         }
-                        out("\r\n");
                     }
                 }
                 out("  tail (locations after this one):");

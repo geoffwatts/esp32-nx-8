@@ -123,6 +123,11 @@ void test_table_is_sorted_and_unique(void);
 void test_unknown_locations_return_null(void);
 void test_model_names_round_trip(void);
 
+void test_bit_names_match_the_manual(void);
+void test_expander_trouble_bit_is_documented(void);
+void test_both_panels_have_bit_text(void);
+void test_undocumented_bits_return_null(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -218,6 +223,10 @@ int main(void) {
     RUN_TEST(test_table_is_sorted_and_unique);
     RUN_TEST(test_unknown_locations_return_null);
     RUN_TEST(test_model_names_round_trip);
+    RUN_TEST(test_bit_names_match_the_manual);
+    RUN_TEST(test_expander_trouble_bit_is_documented);
+    RUN_TEST(test_both_panels_have_bit_text);
+    RUN_TEST(test_undocumented_bits_return_null);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);
