@@ -153,6 +153,12 @@ no state changes.
 Recent log output is kept in a RAM ring (`CONFIG_NX8_LOG_RING_BYTES`, 8 KB by
 default), readable from **Log** on the same screen.
 
+The bus trace redacts the pin-return message (type `0x70`), which carries user
+code material for codes entered on the physical keypads as well as this one.
+`nx8_panel_set_trace_secrets(true)` shows it in the clear -- only worth doing
+for protocol work on a bus you are watching directly, never with the console
+reachable.
+
 **Events** is the other half: arming, alarms, bus silence, network changes,
 restarts and crashes go to the `evlog` flash partition and survive a power cut.
 That split is deliberate — tracing is a few KB per second and would wear the
@@ -207,6 +213,29 @@ The image is written to the inactive slot and the device restarts into it. If
 the new firmware fails to reach the point in `app_main` where it marks itself
 valid, the bootloader falls back to the previous one on the next boot, so a bad
 build cannot strand a wall-mounted device.
+
+### Remote console
+
+The device listens on TCP `CONFIG_NX8_CONSOLE_PORT` (2323 by default) once the
+network is up, which is the point of a box that lives in another room:
+
+```
+nc nx8-ip-address 2323
+```
+
+Diagnostics need no password: `status`, `stats`, `log [n]`, `events [n]` and
+`trace on|off`. Changing configuration -- `wifi`, `mqtt`, `update`, `reboot` --
+needs `login <password>` first, and that password is set on the touchscreen
+under **Settings -> Remote console**. It cannot be set over the network.
+
+**Arming, disarming and the alarm code are not reachable from this interface at
+any privilege level, by design.** The link is plaintext on the local network,
+and a second remote way to disarm -- weaker than the broker-authenticated MQTT
+path that already exists -- is not a good trade. Use Home Assistant for control.
+
+The password gate exists because rewriting the broker address would redirect
+the alarm's whole Home Assistant integration. Treat it as a barrier against
+casual access and mistakes, not against someone who can sniff your LAN.
 
 ### After a crash
 

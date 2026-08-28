@@ -9,6 +9,7 @@
  *   mqtt_uri            broker URI, e.g. mqtt://192.168.1.10:1883
  *   mqtt_user, mqtt_pw  broker credentials, may be absent
  *   alarm_code          NetworX user code used to disarm
+ *   cli_pass            password gating the network console's settings commands
  *
  * The alarm code is stored in plain NVS. Anyone who can read the flash can
  * read it, so give this device its own low-privilege user code on the panel
@@ -21,6 +22,7 @@
 #define SETTINGS_MQTT_USER_LEN 64
 #define SETTINGS_MQTT_PASS_LEN 64
 #define SETTINGS_CODE_LEN 8
+#define SETTINGS_CONSOLE_PASS_LEN 33
 
 void settings_init(void);
 
@@ -65,3 +67,17 @@ bool settings_load_code(char *code);
 bool settings_save_code(const char *code);
 
 void settings_clear_code(void);
+
+/**
+ * @brief Password for the network console's settings commands.
+ *
+ * Diagnostics are readable without it. Changing Wi-Fi or broker settings is
+ * not: the console is plaintext on the LAN, and rewriting the broker address
+ * would redirect the alarm's whole Home Assistant integration.
+ *
+ * Set from the touchscreen, never over the network.
+ */
+bool settings_have_console_pass(void);
+bool settings_load_console_pass(char *pass);
+bool settings_save_console_pass(const char *pass);
+void settings_clear_console_pass(void);

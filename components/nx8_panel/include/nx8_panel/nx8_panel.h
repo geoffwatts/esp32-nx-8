@@ -143,6 +143,16 @@ void nx8_panel_set_trace(bool enable);
 
 bool nx8_panel_trace_enabled(void);
 
+/**
+ * @brief Include user code bytes in the trace instead of redacting them.
+ *
+ * The pin-return message (type 0x70) carries code material, for codes entered
+ * on the physical keypads as well as this one, and traced lines reach the RAM
+ * log ring and anything that can read it remotely. Redacted by default; turn
+ * this on only for protocol work on a bus you are watching directly.
+ */
+void nx8_panel_set_trace_secrets(bool show);
+
 /** Counters for the diagnostics screen. */
 typedef struct {
     uint32_t messages;          /*!< complete messages parsed */

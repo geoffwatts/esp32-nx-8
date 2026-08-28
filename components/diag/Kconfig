@@ -9,4 +9,14 @@ config NX8_LOG_RING_BYTES
         device's own screen. Internal RAM, so keep it modest. Bus tracing
         produces a few KB per second when enabled.
 
+config NX8_CONSOLE_PORT
+    int "Network console TCP port"
+    default 2323
+    range 1024 65535
+    help
+        Port for the maintenance console (connect with `nc <host> 2323`).
+        Diagnostics are readable without a password; changing settings needs
+        one, set from the touchscreen. Arming and disarming are not available
+        on this interface at all.
+
 endmenu

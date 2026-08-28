@@ -4,6 +4,7 @@
 - `main/`: entrypoint (`app_main`) wires HAL bring-up, LVGL registration, the keypad bus, navigation, and service startup.
 - `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins, keypad address and zone count live in each board's `include/hardware.h`.
 - Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT).
+- Remote access: `components/netcli` (TCP maintenance console). It must never expose arming, disarming, or the alarm code -- control belongs on the broker-authenticated MQTT path. Settings commands require a password that is only settable from the touchscreen.
 - Diagnostics: `components/diag` (in-RAM log ring, high rate), `components/evlog` (flash event log, low rate), `components/ota` (updates). Bus traffic goes to RAM and events go to flash -- never the other way round, or the flash wears out in about a year.
 - Partition tables are per-board (`partitions_ota_4mb.csv`, `partitions_ota_16mb.csv`); changing them means a full erase, so batch any such change.
 - Application modules: `components/ui` (LVGL screens + `ui_nav` router), `components/wifi`, `components/storage`; public headers sit in each module's `include/` subdir.
@@ -40,4 +41,5 @@
 ## Configuration & Security Notes
 - Board defaults live in `components/hal_board_*/sdkconfig.defaults`; avoid cross-polluting settings between boards. The two boards do not share warning flags -- build both before pushing.
 - NVS stores Wi-Fi credentials, the MQTT broker settings and the NetworX user code via `storage/settings`; never hardcode secrets and document any new stored keys in the settings API and UI flows.
+- Anything that can leave the device -- logs, traces, MQTT payloads, console output -- must not carry user code material. The pin-return message (`0x70`) is redacted in traces for this reason.
 - The alarm code is stored unencrypted. Treat it as low-privilege by convention (see README) and never log it.

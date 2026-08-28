@@ -108,6 +108,17 @@ static char s_trace_line[160];
 static size_t s_trace_len;
 static int64_t s_trace_prev_us;
 
+/* Position within the message being traced, and whether its payload carries
+ * user code material. */
+static int s_trace_index;
+static bool s_trace_redact;
+static bool s_trace_show_secrets;
+
+void nx8_panel_set_trace_secrets(bool show) {
+    s_trace_show_secrets = show;
+    if (show) ESP_LOGW(TAG, "trace will include user code bytes IN CLEAR");
+}
+
 void nx8_panel_set_trace(bool enable) {
     s_trace = enable;
     ESP_LOGI(TAG, "bus trace %s", enable ? "ON" : "off");
@@ -147,11 +158,31 @@ static void trace_symbol(uint16_t sym) {
         int n = snprintf(s_trace_line, sizeof(s_trace_line), "%5lld %9lld: %03x",
                          (long long)gap_ms, (long long)(now / 1000), sym);
         s_trace_len = n > 0 ? (size_t)n : 0;
-    } else if (s_trace_len && s_trace_len < sizeof(s_trace_line) - 4) {
-        int n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len,
-                         " %02x", sym);
-        if (n > 0) s_trace_len += (size_t)n;
+        s_trace_index = 1;
+        s_trace_redact = false;
+        return;
     }
+
+    if (!s_trace_len || s_trace_len >= sizeof(s_trace_line) - 4) return;
+
+    /*
+     * Second symbol is the message type. 0x70 is the pin-return message, whose
+     * payload carries user code material -- for codes typed on the physical
+     * keypads as well as ours. Redact it: these lines end up in the RAM ring
+     * and, from there, anywhere logs can be read remotely.
+     */
+    if (s_trace_index == 1 && (sym & 0xff) == 0x70 && !s_trace_show_secrets) {
+        s_trace_redact = true;
+    }
+
+    int n;
+    if (s_trace_redact && s_trace_index >= 2) {
+        n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len, " ..");
+    } else {
+        n = snprintf(s_trace_line + s_trace_len, sizeof(s_trace_line) - s_trace_len, " %02x", sym);
+    }
+    if (n > 0) s_trace_len += (size_t)n;
+    s_trace_index++;
 }
 
 /* Receive-side scratch, owned by the receive task. */

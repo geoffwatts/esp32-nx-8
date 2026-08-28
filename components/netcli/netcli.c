@@ -1,0 +1,402 @@
+#include "netcli/netcli.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+
+#include "diag/diag.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "evlog/evlog.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "ha_mqtt/ha_mqtt.h"
+#include "nx8_bus/nx8_bus.h"
+#include "nx8_panel/nx8_panel.h"
+#include "ota/ota.h"
+#include "storage/settings.h"
+#include "wifi/wifi.h"
+
+static const char *TAG = "netcli";
+
+#define NETCLI_LINE_MAX 192
+#define OUT_MAX 512
+#define MAX_ARGS 8
+
+/* One client at a time: this is a maintenance port, and refusing a second
+ * connection is better than letting anyone exhaust the device's sockets. */
+#define BACKLOG 1
+
+/* Drop an idle session rather than holding the single slot forever. */
+#define IDLE_TIMEOUT_S 600
+
+/* A wrong password costs a whole reconnect, which makes guessing over the
+ * network tedious without needing any state to track attempts. */
+#define MAX_AUTH_FAILURES 3
+
+static int s_listen_fd = -1;
+static int s_client_fd = -1;
+static uint16_t s_port;
+static volatile bool s_running;
+
+static void out(const char *fmt, ...) {
+    char buf[OUT_MAX];
+    va_list ap;
+
+    if (s_client_fd < 0) return;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    if (n >= (int)sizeof(buf)) n = sizeof(buf) - 1;
+    send(s_client_fd, buf, n, 0);
+}
+
+/** Send a large blob in pieces; the socket buffer is far smaller than a log. */
+static void out_blob(const char *text, size_t len) {
+    size_t sent = 0;
+
+    while (sent < len && s_client_fd >= 0) {
+        int n = send(s_client_fd, text + sent, len - sent > 512 ? 512 : len - sent, 0);
+        if (n <= 0) return;
+        sent += (size_t)n;
+    }
+}
+
+/* ------------------------------------------------------------- commands */
+
+static void cmd_help(bool authed) {
+    out("\r\nNX-8 alarm panel console\r\n\r\n");
+    out("Diagnostics (no login needed)\r\n");
+    out("  status              panel, network and broker state\r\n");
+    out("  stats               bus, protocol and MQTT counters\r\n");
+    out("  log [n]             recent log output, newest last\r\n");
+    out("  events [n]          events kept in flash, survives reboots\r\n");
+    out("  trace on|off        log every message on the keypad bus\r\n");
+    out("\r\nConfiguration (needs login)\r\n");
+    out("  login <password>    password is set on the touchscreen\r\n");
+    out("  wifi <ssid> <pass>  store credentials and reconnect\r\n");
+    out("  mqtt <uri> [u] [p]  store broker settings and reconnect\r\n");
+    out("  update <url>        install firmware from a URL\r\n");
+    out("  reboot\r\n");
+    out("  quit\r\n");
+    out("\r\nArming, disarming and the alarm code are deliberately not available\r\n");
+    out("here. Use Home Assistant, which your broker authenticates.\r\n\r\n");
+    if (!authed && !settings_have_console_pass()) {
+        out("No console password is set, so configuration is locked. Set one\r\n");
+        out("under Settings -> Remote console on the touchscreen.\r\n\r\n");
+    }
+}
+
+static void cmd_status(void) {
+    nx8_panel_status_t st;
+    char ip[16];
+
+    nx8_panel_get_status(&st);
+
+    out("alarm     %s%s\r\n", nx8_arm_state_name(st.state),
+        st.ready_to_arm ? " (ready)" : " (not ready)");
+    out("zones     open 0x%llx  bypassed 0x%llx\r\n",
+        (unsigned long long)st.zones_open, (unsigned long long)st.zones_bypassed);
+    out("bus       %s\r\n", st.bus_ok ? "active" : "SILENT");
+    out("code      %s\r\n", st.code_set ? "stored" : "not set");
+    out("wifi      %s %s\r\n", wifi_is_connected() ? wifi_get_ssid() : "(offline)",
+        wifi_get_ip(ip, sizeof(ip)) ? ip : "");
+    out("broker    %s\r\n", ha_mqtt_state_text(ha_mqtt_get_state()));
+    out("firmware  %s\r\n", ota_running_version());
+    out("trace     %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
+}
+
+static void cmd_stats(void) {
+    nx8_panel_diag_t panel;
+    nx8_bus_stats_t bus;
+    ha_mqtt_stats_t mqtt;
+    uint32_t stored = 0, dropped = 0;
+
+    nx8_panel_get_diag(&panel);
+    nx8_bus_get_stats(&bus);
+    ha_mqtt_get_stats(&mqtt);
+    evlog_get_stats(&stored, &dropped);
+
+    out("messages %" PRIu32 "  crc_fail %" PRIu32 "  resync %" PRIu32 "  truncated %" PRIu32 "\r\n",
+        panel.messages, panel.crc_failures, panel.resyncs, panel.timeouts);
+    out("polls    answered %" PRIu32 "  missed %" PRIu32 "\r\n",
+        panel.poll_acks, panel.poll_ack_failures);
+    out("commands sent %" PRIu32 "  given up %" PRIu32 "\r\n",
+        panel.commands_sent, panel.commands_abandoned);
+    out("bus      symbols %" PRIu32 "  framing %" PRIu32 "  overrun %" PRIu32 "\r\n",
+        bus.symbols_received, bus.framing_errors, bus.queue_overruns);
+    out("bus tx   sent %" PRIu32 "  timeouts %" PRIu32 "  rx restarts %" PRIu32 "/%" PRIu32 "\r\n",
+        bus.messages_sent, bus.tx_timeouts, bus.rx_restarts, bus.rx_restart_needed);
+    out("mqtt     published %" PRIu32 "  dropped %" PRIu32 "  connects %" PRIu32 "\r\n",
+        mqtt.published, mqtt.dropped, mqtt.connects);
+    out("events   stored %" PRIu32 "  lost %" PRIu32 "\r\n", stored, dropped);
+    out("heap     %u free\r\n", (unsigned)esp_get_free_heap_size());
+}
+
+static void cmd_log(int lines) {
+    size_t cap = 4096;
+    char *text = malloc(cap);
+
+    if (!text) {
+        out("out of memory\r\n");
+        return;
+    }
+    size_t n = diag_log_read(text, cap);
+    if (!n) {
+        out("(log is empty)\r\n");
+    } else if (lines > 0) {
+        /* Walk back from the end so "log 20" is the newest twenty. */
+        size_t start = n;
+        int seen = 0;
+        while (start > 0 && seen < lines) {
+            start--;
+            if (text[start] == '\n' && start != n - 1) seen++;
+        }
+        if (start > 0) start++;
+        out_blob(text + start, n - start);
+    } else {
+        out_blob(text, n);
+    }
+    free(text);
+}
+
+static void cmd_events(int count) {
+    if (count <= 0 || count > 60) count = 30;
+
+    evlog_record_t *records = malloc(sizeof(evlog_record_t) * count);
+    if (!records) {
+        out("out of memory\r\n");
+        return;
+    }
+
+    int n = evlog_read(records, count);
+    if (!n) out("(no events recorded)\r\n");
+    for (int i = 0; i < n; i++) {
+        out("%6" PRIu32 "s %-6s %s\r\n", records[i].uptime_s,
+            evlog_type_name((evlog_type_t)records[i].type), records[i].text);
+    }
+    free(records);
+}
+
+static bool check_password(const char *given) {
+    char stored[SETTINGS_CONSOLE_PASS_LEN] = "";
+
+    if (!settings_have_console_pass() || !settings_load_console_pass(stored)) return false;
+    if (!stored[0]) return false;
+    return strcmp(stored, given) == 0;
+}
+
+/* ---------------------------------------------------------------- session */
+
+static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit) {
+    char *argv[MAX_ARGS] = {0};
+    int argc = 0;
+
+    for (char *tok = strtok(line, " \t"); tok && argc < MAX_ARGS; tok = strtok(NULL, " \t")) {
+        argv[argc++] = tok;
+    }
+    if (!argc) return;
+
+    const char *cmd = argv[0];
+
+    if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
+        cmd_help(*authed);
+    } else if (!strcmp(cmd, "status")) {
+        cmd_status();
+    } else if (!strcmp(cmd, "stats")) {
+        cmd_stats();
+    } else if (!strcmp(cmd, "log")) {
+        cmd_log(argc > 1 ? atoi(argv[1]) : 0);
+    } else if (!strcmp(cmd, "events")) {
+        cmd_events(argc > 1 ? atoi(argv[1]) : 0);
+    } else if (!strcmp(cmd, "trace")) {
+        if (argc < 2) {
+            out("trace is %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
+        } else {
+            nx8_panel_set_trace(!strcmp(argv[1], "on"));
+            out("trace %s\r\n", nx8_panel_trace_enabled() ? "on" : "off");
+        }
+    } else if (!strcmp(cmd, "login")) {
+        if (!settings_have_console_pass()) {
+            out("No console password is set. Set one under Settings -> Remote\r\n"
+                "console on the touchscreen; it cannot be set over the network.\r\n");
+        } else if (argc > 1 && check_password(argv[1])) {
+            *authed = true;
+            out("authenticated\r\n");
+            evlog_add(EVLOG_NET, "console login");
+        } else {
+            out("wrong password\r\n");
+            if (++*auth_failures >= MAX_AUTH_FAILURES) {
+                out("too many attempts, closing\r\n");
+                evlog_add(EVLOG_NET, "console auth failures");
+                *quit = true;
+            }
+        }
+    } else if (!strcmp(cmd, "quit") || !strcmp(cmd, "exit")) {
+        *quit = true;
+    } else if (!*authed) {
+        /* Everything past this point changes configuration. */
+        out("'%s' needs a login first\r\n", cmd);
+    } else if (!strcmp(cmd, "wifi")) {
+        if (argc < 2) {
+            out("usage: wifi <ssid> <password>\r\n");
+        } else if (!settings_save_wifi(argv[1], argc > 2 ? argv[2] : "")) {
+            out("could not store credentials\r\n");
+        } else {
+            out("stored; reconnecting to %s\r\n", argv[1]);
+            evlog_add(EVLOG_NET, "wifi set from console");
+            wifi_connect(NULL);
+        }
+    } else if (!strcmp(cmd, "mqtt")) {
+        if (argc < 2) {
+            out("usage: mqtt <uri> [user] [password]\r\n");
+        } else if (!settings_save_mqtt(argv[1], argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "")) {
+            out("could not store broker settings\r\n");
+        } else {
+            ha_mqtt_config_t cfg;
+            ha_mqtt_default_config(&cfg);
+            settings_load_mqtt(cfg.uri, cfg.username, cfg.password);
+            out("stored; reconnecting to %s\r\n", cfg.uri);
+            evlog_add(EVLOG_NET, "broker set from console");
+            ha_mqtt_apply_config(&cfg);
+        }
+    } else if (!strcmp(cmd, "update")) {
+        if (argc < 2) {
+            out("usage: update <url>\r\n");
+        } else {
+            esp_err_t err = ota_start(argv[1]);
+            out("update %s\r\n", err == ESP_OK ? "started" : esp_err_to_name(err));
+        }
+    } else if (!strcmp(cmd, "reboot")) {
+        out("restarting\r\n");
+        evlog_add(EVLOG_NET, "reboot from console");
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+    } else {
+        out("unknown command '%s'; try help\r\n", cmd);
+    }
+}
+
+static void serve_client(void) {
+    char line[NETCLI_LINE_MAX];
+    size_t len = 0;
+    bool authed = false;
+    bool quit = false;
+    int auth_failures = 0;
+
+    cmd_help(false);
+    out("> ");
+
+    while (!quit && s_running) {
+        char buf[64];
+        int n = recv(s_client_fd, buf, sizeof(buf), 0);
+
+        if (n == 0) break; /* client hung up */
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break; /* idle timeout */
+            break;
+        }
+
+        for (int i = 0; i < n && !quit; i++) {
+            char c = buf[i];
+            if (c == '\r') continue;
+            if (c == '\n') {
+                line[len] = '\0';
+                handle_line(line, &authed, &auth_failures, &quit);
+                len = 0;
+                if (!quit) out("> ");
+            } else if (len < sizeof(line) - 1) {
+                line[len++] = c;
+            }
+        }
+    }
+}
+
+static void netcli_task(void *arg) {
+    while (s_running) {
+        struct sockaddr_in peer;
+        socklen_t peer_len = sizeof(peer);
+
+        int fd = accept(s_listen_fd, (struct sockaddr *)&peer, &peer_len);
+        if (fd < 0) {
+            if (!s_running) break;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        struct timeval timeout = {.tv_sec = IDLE_TIMEOUT_S};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+        char addr[16];
+        inet_ntoa_r(peer.sin_addr, addr, sizeof(addr));
+        ESP_LOGI(TAG, "console session from %s", addr);
+
+        s_client_fd = fd;
+        serve_client();
+        s_client_fd = -1;
+
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+        ESP_LOGI(TAG, "console session ended");
+    }
+
+    if (s_listen_fd >= 0) {
+        close(s_listen_fd);
+        s_listen_fd = -1;
+    }
+    vTaskDelete(NULL);
+}
+
+esp_err_t netcli_start(uint16_t port) {
+    if (s_running) return ESP_ERR_INVALID_STATE;
+
+    s_listen_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s_listen_fd < 0) return ESP_FAIL;
+
+    int reuse = 1;
+    setsockopt(s_listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(port),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    if (bind(s_listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        listen(s_listen_fd, BACKLOG) < 0) {
+        ESP_LOGE(TAG, "could not listen on %u: errno %d", port, errno);
+        close(s_listen_fd);
+        s_listen_fd = -1;
+        return ESP_FAIL;
+    }
+
+    s_port = port;
+    s_running = true;
+    if (xTaskCreate(netcli_task, "netcli", 5120, NULL, 3, NULL) != pdPASS) {
+        s_running = false;
+        close(s_listen_fd);
+        s_listen_fd = -1;
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "console listening on port %u", port);
+    return ESP_OK;
+}
+
+esp_err_t netcli_stop(void) {
+    s_running = false;
+    if (s_client_fd >= 0) shutdown(s_client_fd, SHUT_RDWR);
+    if (s_listen_fd >= 0) shutdown(s_listen_fd, SHUT_RDWR);
+    return ESP_OK;
+}
+
+bool netcli_client_connected(void) { return s_client_fd >= 0; }
+
+uint16_t netcli_port(void) { return s_running ? s_port : 0; }

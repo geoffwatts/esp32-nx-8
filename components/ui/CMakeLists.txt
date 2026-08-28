@@ -9,6 +9,7 @@ idf_component_register(
           "screens/screen_code_setup.c"
           "screens/screen_diagnostics.c"
           "screens/screen_events.c"
+          "screens/screen_console_setup.c"
           "screens/screen_log.c"
           "screens/screen_wifi_connect.c"
           "screens/screen_wifi_list.c"
@@ -25,6 +26,7 @@ idf_component_register(
           diag
           evlog
           ota
+          netcli
           esp_system
           ha_mqtt
 )

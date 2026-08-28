@@ -9,6 +9,7 @@
 #include "ui/screens/screen_boot.h"
 #include "ui/screens/screen_code_setup.h"
 #include "ui/screens/screen_diagnostics.h"
+#include "ui/screens/screen_console_setup.h"
 #include "ui/screens/screen_events.h"
 #include "ui/screens/screen_log.h"
 #include "ui/screens/screen_mqtt_setup.h"
@@ -183,3 +184,5 @@ void ui_nav_show_diagnostics(void) { screen_open(&screen_diagnostics, NULL); }
 void ui_nav_show_log(void) { screen_open(&screen_log, NULL); }
 
 void ui_nav_show_events(void) { screen_open(&screen_events, NULL); }
+
+void ui_nav_show_console_setup(void) { screen_open(&screen_console_setup, NULL); }

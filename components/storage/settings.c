@@ -122,6 +122,23 @@ bool settings_save_code(const char *code) {
     return commit();
 }
 
+bool settings_have_console_pass(void) { return have_str("cli_pass"); }
+
+bool settings_load_console_pass(char *pass) {
+    return load_str("cli_pass", pass, SETTINGS_CONSOLE_PASS_LEN);
+}
+
+bool settings_save_console_pass(const char *pass) {
+    if (!save_str("cli_pass", pass)) return false;
+    return commit();
+}
+
+void settings_clear_console_pass(void) {
+    if (!s_ready) return;
+    nvs_erase_key(nvs, "cli_pass");
+    commit();
+}
+
 void settings_clear_code(void) {
     if (!s_ready) return;
     nvs_erase_key(nvs, "alarm_code");

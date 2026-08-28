@@ -19,6 +19,7 @@
 
 #include "diag/diag.h"
 #include "evlog/evlog.h"
+#include "netcli/netcli.h"
 #include "ota/ota.h"
 #include "ha_mqtt/ha_mqtt.h"
 #include "nx8_panel/nx8_panel.h"
@@ -130,6 +131,17 @@ static void on_link_change(bool connected) {
     s_link_up = connected;
 }
 
+/** Bring up the network console once there is a network to serve it on. */
+static void start_console_if_ready(void) {
+    static bool started;
+
+    if (started || !s_link_up) return;
+    if (netcli_start(CONFIG_NX8_CONSOLE_PORT) == ESP_OK) {
+        started = true;
+        evlog_add(EVLOG_NET, "console on port %d", CONFIG_NX8_CONSOLE_PORT);
+    }
+}
+
 /** Start the broker once the link is up, however many attempts that took. */
 static void start_mqtt_if_ready(void) {
     static bool started;
@@ -227,6 +239,7 @@ void app_main(void) {
     /* LVGL runs on its own task inside esp_lvgl_port, so nothing to pump here. */
     while (1) {
         start_mqtt_if_ready();
+        start_console_if_ready();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

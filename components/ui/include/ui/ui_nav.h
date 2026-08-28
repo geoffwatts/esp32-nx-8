@@ -62,3 +62,6 @@ void ui_nav_show_log(void);
 
 /** Events kept in flash, which survive a reboot. */
 void ui_nav_show_events(void);
+
+/** Network console: where to reach it, and its password. */
+void ui_nav_show_console_setup(void);

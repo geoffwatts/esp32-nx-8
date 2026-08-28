@@ -20,6 +20,7 @@ static void wifi_cb(lv_event_t *e) { ui_nav_show_wifi_list(); }
 static void mqtt_cb(lv_event_t *e) { ui_nav_show_mqtt_setup(); }
 static void code_cb(lv_event_t *e) { ui_nav_show_code_setup(); }
 static void diag_cb(lv_event_t *e) { ui_nav_show_diagnostics(); }
+static void console_cb(lv_event_t *e) { ui_nav_show_console_setup(); }
 
 /* Rows whose value changes while the screen is open. */
 enum { VAL_WIFI, VAL_IP, VAL_BROKER, VAL_URI, VAL_CODE, VAL_BUS, VAL_COUNT };
@@ -146,6 +147,7 @@ static void create(void *arg) {
     action(page, LV_SYMBOL_UPLOAD, "Home Assistant broker", mqtt_cb);
     action(page, LV_SYMBOL_KEYBOARD, "Alarm code", code_cb);
     action(page, LV_SYMBOL_LIST, "Diagnostics & log", diag_cb);
+    action(page, LV_SYMBOL_DOWNLOAD, "Remote console", console_cb);
 
     lv_obj_t *back = lv_button_create(scr);
     lv_obj_set_size(back, LV_PCT(100), 40);

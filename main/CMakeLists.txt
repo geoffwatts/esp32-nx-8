@@ -19,6 +19,7 @@ idf_component_register(
           diag
           evlog
           ota
+          netcli
           app_update
           espcoredump
 )

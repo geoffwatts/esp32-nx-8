@@ -1,0 +1,17 @@
+idf_component_register(
+        SRCS
+          "netcli.c"
+        INCLUDE_DIRS
+          "include"
+        REQUIRES
+          lwip
+          diag
+          evlog
+          ota
+          nx8_bus
+          nx8_panel
+          ha_mqtt
+          storage
+          wifi
+          esp_system
+)
