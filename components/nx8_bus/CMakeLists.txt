@@ -1,6 +1,8 @@
 idf_component_register(
         SRCS
           "nx8_bus.c"
+          "nx8_crc.c"
+          "nx8_decode.c"
         INCLUDE_DIRS
           "include"
         REQUIRES

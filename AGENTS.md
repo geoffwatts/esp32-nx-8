@@ -30,9 +30,10 @@
 - When adding a bus behaviour, add a counter to `nx8_panel_diag_t` or `nx8_bus_stats_t` and a trace annotation. A failure that only shows up as "nothing happened" costs hours on real hardware.
 
 ## Testing Guidelines
-- PlatformIO Unity tests live under `test/` (e.g., `test_wifi.c`); keep tests hardware-aware and guard board-specific assumptions.
-- Run `pio test -e <env>`; add verbose flags when debugging serial output.
-- Prefer deterministic checks over long delays; stub drivers where possible to isolate logic from hardware timing.
+- `pio test -e native` runs the host tests. No panel, no bus, no ESP32, no downloads -- it uses the Unity that ships with ESP-IDF. Run it before and after touching anything in `nx8_logic.c`, `nx8_decode.c` or `nx8_crc.c`.
+- Those three files are deliberately free of ESP-IDF headers. Keep them that way: pure protocol logic belongs there, and anything needing FreeRTOS, the RMT driver or logging belongs in `nx8_panel.c` / `nx8_bus.c`.
+- **`nx8_decide_send()` is safety-critical.** The disarm message is "code + off", so emitting one to an already-disarmed panel *arms* it. Never change that function without a test covering the case.
+- New protocol behaviour should arrive as a pure function plus a test, not as another branch inside a task that only runs on hardware.
 
 ## Commit & Pull Request Guidelines
 - Commits: short, imperative subjects with optional scope (`HAL:`, `Components:`) as seen in history.

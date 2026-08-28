@@ -18,6 +18,7 @@
 
 #include "esp_err.h"
 #include "nx8_bus/nx8_bus.h"
+#include "nx8_panel/nx8_logic.h"
 
 /** Zones carried in a status-04 message: six payload bytes, eight zones each. */
 #define NX8_MAX_ZONES 48
@@ -25,16 +26,6 @@
 /** Default keypad address. Must be a slot the panel is not already using; see
  *  the enrolment notes in NX-8-alarm/NX6v2_Compatibility_and_Lessons_Learned.md */
 #define NX8_DEFAULT_KEYPAD_ADDR 0xd8
-
-typedef enum {
-    NX8_ARM_UNKNOWN = 0, /*!< No partition status decoded yet */
-    NX8_ARM_DISARMED,
-    NX8_ARM_ARMING,      /*!< Exit delay running */
-    NX8_ARM_PENDING,     /*!< Entry delay running */
-    NX8_ARM_ARMED_AWAY,
-    NX8_ARM_ARMED_STAY,
-    NX8_ARM_TRIGGERED,
-} nx8_arm_state_t;
 
 typedef struct {
     nx8_arm_state_t state;
@@ -167,7 +158,3 @@ typedef struct {
 
 void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
 
-const char *nx8_arm_state_name(nx8_arm_state_t state);
-
-/** Home Assistant alarm_control_panel state string for the current mode. */
-const char *nx8_arm_state_ha(nx8_arm_state_t state);

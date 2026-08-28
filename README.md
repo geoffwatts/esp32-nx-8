@@ -318,12 +318,38 @@ triggered zone is held on for `zone_hold_ms` (60 s by default) and each fresh
 report extends it. Change it via `NX8_PANEL_DEFAULT_CONFIG` in
 `components/nx8_panel/include/nx8_panel/nx8_panel.h`.
 
+## Tests
+
+```
+pio test -e native
+```
+
+Runs on your machine: no panel, no bus, no ESP32, and nothing downloaded (it
+uses the Unity that ships with ESP-IDF). Covers the parts of the protocol that
+are pure logic:
+
+- `nx8_crc.c` — the checksum, against frames from the capture in the NX6v2 notes
+- `nx8_decode.c` — the frame decoder, fed synthetic runs: merged bits, inverted
+  wiring, skewed timing, framing errors, resynchronisation
+- `nx8_logic.c` — the partition byte layout, and the arming decision
+
+That last one is why this exists. The disarm message is "code + off", so
+sending it to a panel that is *already* disarmed arms it instead. There is a
+test asserting a disarm can never be emitted in that state, and it stays
+asserted no matter how the surrounding task is rewritten.
+
+These three files are deliberately free of ESP-IDF headers so they can be built
+for a host. Keep protocol logic in them and hardware concerns out.
+
 ## Layout
 
 | Component | |
 |---|---|
 | `nx8_bus` | RMT-based 9-bit half-duplex bus driver, 4000 baud |
+| `nx8_bus/nx8_decode.c`, `nx8_crc.c` | Frame decoder and checksum; host-testable |
 | `nx8_panel` | Message parsing, arming handshake, status model |
+| `nx8_panel/nx8_logic.c` | Byte layouts and the arming decision; host-testable |
+| `diag`, `evlog`, `ota`, `netcli` | Log ring, event log, updates, remote console |
 | `ha_mqtt` | MQTT discovery, state publishing, command handling |
 | `ui` | LVGL screens and the screen router |
 | `wifi`, `storage` | Association and NVS-backed settings |

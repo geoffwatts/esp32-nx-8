@@ -1,0 +1,112 @@
+/*
+ * Host test runner.
+ *
+ * These cover the parts of the protocol that are pure logic and therefore
+ * testable without a panel, a bus, or an ESP32: the checksum, the frame
+ * decoder, the partition byte layout, and the arming decision. That last one
+ * is the reason this exists -- the disarm message is "code + off", so a mistake
+ * there arms someone's house instead of disarming it.
+ */
+
+#include "unity.h"
+
+void setUp(void) {}
+void tearDown(void) {}
+
+/* test_crc.c */
+void test_crc_matches_a_captured_poll(void);
+void test_crc_matches_a_captured_ack(void);
+void test_crc_of_nothing_is_zero(void);
+void test_crc_detects_transposed_bytes(void);
+void test_crc_detects_a_single_flipped_bit(void);
+
+/* test_decode.c */
+void test_decodes_a_single_symbol(void);
+void test_decodes_a_whole_captured_message(void);
+void test_ninth_bit_marks_a_message_start(void);
+void test_merged_runs_decode_the_same(void);
+void test_inverted_wiring_decodes_the_same(void);
+void test_tolerates_skewed_bit_timing(void);
+void test_idle_completes_a_symbol_ending_in_ones(void);
+void test_stop_bit_low_is_a_framing_error(void);
+void test_resynchronises_after_a_framing_error(void);
+void test_idle_high_alone_emits_nothing(void);
+void test_reset_drops_a_partial_symbol(void);
+
+/* test_arming.c */
+void test_never_disarms_an_already_disarmed_panel(void);
+void test_disarms_an_armed_panel(void);
+void test_does_not_disarm_without_a_code(void);
+void test_arms_away_when_ready(void);
+void test_arms_stay_when_ready(void);
+void test_does_not_arm_when_not_ready(void);
+void test_disarms_even_when_not_ready(void);
+void test_ready_gate_on_disarm_can_be_restored(void);
+void test_nothing_to_do_when_already_in_the_requested_state(void);
+void test_does_not_resend_an_acknowledged_target(void);
+void test_gives_up_after_the_retry_limit(void);
+void test_retries_below_the_limit(void);
+void test_clears_a_target_the_panel_has_already_reached(void);
+void test_does_not_switch_between_armed_modes(void);
+
+/* test_partition.c */
+void test_disarmed_and_ready(void);
+void test_armed_away(void);
+void test_armed_stay(void);
+void test_alarm_wins_over_armed_state(void);
+void test_entry_delay_reports_pending(void);
+void test_exit_delay_reports_arming(void);
+void test_transition_flags_clear_stable(void);
+void test_zone_bitmap_first_byte(void);
+void test_zone_bitmap_respects_the_zone_count(void);
+void test_ha_state_names_are_the_ones_home_assistant_expects(void);
+
+int main(void) {
+    UNITY_BEGIN();
+
+    RUN_TEST(test_crc_matches_a_captured_poll);
+    RUN_TEST(test_crc_matches_a_captured_ack);
+    RUN_TEST(test_crc_of_nothing_is_zero);
+    RUN_TEST(test_crc_detects_transposed_bytes);
+    RUN_TEST(test_crc_detects_a_single_flipped_bit);
+
+    RUN_TEST(test_decodes_a_single_symbol);
+    RUN_TEST(test_decodes_a_whole_captured_message);
+    RUN_TEST(test_ninth_bit_marks_a_message_start);
+    RUN_TEST(test_merged_runs_decode_the_same);
+    RUN_TEST(test_inverted_wiring_decodes_the_same);
+    RUN_TEST(test_tolerates_skewed_bit_timing);
+    RUN_TEST(test_idle_completes_a_symbol_ending_in_ones);
+    RUN_TEST(test_stop_bit_low_is_a_framing_error);
+    RUN_TEST(test_resynchronises_after_a_framing_error);
+    RUN_TEST(test_idle_high_alone_emits_nothing);
+    RUN_TEST(test_reset_drops_a_partial_symbol);
+
+    RUN_TEST(test_never_disarms_an_already_disarmed_panel);
+    RUN_TEST(test_disarms_an_armed_panel);
+    RUN_TEST(test_does_not_disarm_without_a_code);
+    RUN_TEST(test_arms_away_when_ready);
+    RUN_TEST(test_arms_stay_when_ready);
+    RUN_TEST(test_does_not_arm_when_not_ready);
+    RUN_TEST(test_disarms_even_when_not_ready);
+    RUN_TEST(test_ready_gate_on_disarm_can_be_restored);
+    RUN_TEST(test_nothing_to_do_when_already_in_the_requested_state);
+    RUN_TEST(test_does_not_resend_an_acknowledged_target);
+    RUN_TEST(test_gives_up_after_the_retry_limit);
+    RUN_TEST(test_retries_below_the_limit);
+    RUN_TEST(test_clears_a_target_the_panel_has_already_reached);
+    RUN_TEST(test_does_not_switch_between_armed_modes);
+
+    RUN_TEST(test_disarmed_and_ready);
+    RUN_TEST(test_armed_away);
+    RUN_TEST(test_armed_stay);
+    RUN_TEST(test_alarm_wins_over_armed_state);
+    RUN_TEST(test_entry_delay_reports_pending);
+    RUN_TEST(test_exit_delay_reports_arming);
+    RUN_TEST(test_transition_flags_clear_stable);
+    RUN_TEST(test_zone_bitmap_first_byte);
+    RUN_TEST(test_zone_bitmap_respects_the_zone_count);
+    RUN_TEST(test_ha_state_names_are_the_ones_home_assistant_expects);
+
+    return UNITY_END();
+}

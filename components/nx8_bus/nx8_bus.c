@@ -3,6 +3,9 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "nx8_bus/nx8_crc.h"
+#include "nx8_bus/nx8_decode.h"
+
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_rx.h"
 #include "driver/rmt_tx.h"
@@ -42,12 +45,6 @@ static const char *TAG = "nx8_bus";
 /* Our longest message is ten symbols, ~28 ms at 250 us/bit. */
 #define NX8_TX_WAIT_MS 200
 
-typedef enum {
-    RX_IDLE = 0, /*!< Waiting for a start bit */
-    RX_DATA,     /*!< Clocking in the nine data bits */
-    RX_STOP,     /*!< Expecting the stop bit */
-} rx_state_t;
-
 static nx8_bus_config_t s_cfg;
 static bool s_ready;
 
@@ -64,11 +61,8 @@ static rmt_symbol_word_t s_tx_symbols[NX8_TX_SYMBOLS];
 
 /* Decoder state, touched only from the RMT ISR (and from nx8_bus_send while
  * the RX channel is disabled, which cannot race with it). */
-static rx_state_t s_rx_state;
-static uint16_t s_rx_value;
-static uint8_t s_rx_bits;
+static nx8_decoder_t s_decoder;
 static uint32_t s_bit_ticks;
-static uint32_t s_half_bit_ticks;
 
 static nx8_bus_stats_t s_stats;
 
@@ -82,83 +76,29 @@ static bool s_tx_half;
 static int s_tx_pending_level = -1;
 static uint32_t s_tx_pending_ticks;
 
-uint16_t nx8_bus_crc(const uint8_t *data, size_t len) {
-    /* Fletcher-16; see https://en.wikipedia.org/wiki/Fletcher%27s_checksum */
-    uint32_t c0 = 0, c1 = 0;
-    for (size_t i = 0; i < len; i++) {
-        c0 += data[i];
-        c1 += c0;
-    }
-    c0 %= 255;
-    c1 %= 255;
-    return (uint16_t)((c1 << 8) | c0);
-}
-
 /* ---------------------------------------------------------------- receive */
 
-static inline void rx_push_bit(int bit, BaseType_t *woken) {
-    switch (s_rx_state) {
-        case RX_IDLE:
-            if (!bit) { /* start bit */
-                s_rx_state = RX_DATA;
-                s_rx_value = 0;
-                s_rx_bits = 0;
-            }
-            break;
-        case RX_DATA:
-            if (bit) s_rx_value |= (uint16_t)(1u << s_rx_bits);
-            if (++s_rx_bits >= 9) s_rx_state = RX_STOP;
-            break;
-        case RX_STOP:
-            if (bit) {
-                s_stats.symbols_received++;
-                if (xQueueSendFromISR(s_rx_queue, &s_rx_value, woken) != pdTRUE) {
-                    s_stats.queue_overruns++;
-                }
-            } else {
-                s_stats.framing_errors++;
-            }
-            s_rx_state = RX_IDLE;
-            break;
-    }
-}
+/* Whether the emit callback woke a higher-priority task. A static rather than
+ * something threaded through the decoder: this ISR is not reentrant, and
+ * handing it a pointer to a stack local would outlive the frame. */
+static BaseType_t s_rx_woken;
 
-/* Finish whatever frame is in flight using the level the line settled on, then
- * resynchronise. Called when the driver reports an idle run (duration 0). */
-static void rx_terminate(int level, BaseType_t *woken) {
-    for (int i = 0; i < 11 && s_rx_state != RX_IDLE; i++) {
-        rx_push_bit(level, woken);
-    }
-    s_rx_state = RX_IDLE;
-}
-
-static void rx_feed_run(int level, uint32_t duration, BaseType_t *woken) {
-    if (s_cfg.rx_inverted) level = !level;
-
-    if (duration == 0) { /* the line went idle here */
-        rx_terminate(level, woken);
-        return;
-    }
-    /* An idle-high run carries no information and can be arbitrarily long. */
-    if (level && s_rx_state == RX_IDLE) return;
-
-    uint32_t nbits = (duration + s_half_bit_ticks) / s_bit_ticks;
-    if (nbits == 0) nbits = 1;
-    if (nbits > 16) nbits = 16; /* longer than any frame; the rest is idle */
-
-    for (uint32_t i = 0; i < nbits; i++) {
-        rx_push_bit(level, woken);
+static void rx_emit(uint16_t symbol, void *user) {
+    s_stats.symbols_received++;
+    if (xQueueSendFromISR(s_rx_queue, &symbol, &s_rx_woken) != pdTRUE) {
+        s_stats.queue_overruns++;
     }
 }
 
 static bool rx_done_cb(rmt_channel_handle_t chan, const rmt_rx_done_event_data_t *edata, void *ctx) {
-    BaseType_t woken = pdFALSE;
+    s_rx_woken = pdFALSE;
 
     for (size_t i = 0; i < edata->num_symbols; i++) {
         rmt_symbol_word_t sym = edata->received_symbols[i];
-        rx_feed_run(sym.level0, sym.duration0, &woken);
-        rx_feed_run(sym.level1, sym.duration1, &woken);
+        nx8_decode_run(&s_decoder, sym.level0, sym.duration0);
+        nx8_decode_run(&s_decoder, sym.level1, sym.duration1);
     }
+    s_stats.framing_errors = s_decoder.framing_errors;
 
     /* With partial reception the driver reuses our buffer as soon as we
      * return, so the decoding above has to happen here rather than in a task.
@@ -172,7 +112,7 @@ static bool rx_done_cb(rmt_channel_handle_t chan, const rmt_rx_done_event_data_t
             s_stats.rx_restart_needed++;
         }
     }
-    return woken == pdTRUE;
+    return s_rx_woken == pdTRUE;
 }
 
 /* --------------------------------------------------------------- transmit */
@@ -296,7 +236,7 @@ esp_err_t nx8_bus_send(const uint8_t *data, size_t len) {
         /* Restore reception whatever happened above. This used to be two
          * ESP_ERROR_CHECKs, which aborted the whole device on any transient
          * failure -- on a path that runs for every single message we send. */
-        s_rx_state = RX_IDLE;
+        nx8_decode_reset(&s_decoder);
         esp_err_t rx_err = rmt_enable(s_rx_chan);
         if (rx_err == ESP_OK) {
             rx_err = rmt_receive(s_rx_chan, s_rx_symbols, sizeof(s_rx_symbols), &s_rx_cfg);
@@ -338,7 +278,7 @@ esp_err_t nx8_bus_restart_rx(void) {
     /* Ignore the disable result: the channel may already be stopped, which is
      * exactly the state we are recovering from. */
     rmt_disable(s_rx_chan);
-    s_rx_state = RX_IDLE;
+    nx8_decode_reset(&s_decoder);
 
     esp_err_t err = rmt_enable(s_rx_chan);
     if (err == ESP_OK) {
@@ -364,7 +304,7 @@ esp_err_t nx8_bus_init(const nx8_bus_config_t *config) {
 
     s_cfg = *config;
     s_bit_ticks = s_cfg.bit_time_us; /* one tick per microsecond */
-    s_half_bit_ticks = s_bit_ticks / 2;
+    nx8_decode_init(&s_decoder, s_bit_ticks, s_cfg.rx_inverted, rx_emit, NULL);
 
     s_rx_queue = xQueueCreate(s_cfg.rx_queue_len ? s_cfg.rx_queue_len : 256, sizeof(uint16_t));
     ESP_RETURN_ON_FALSE(s_rx_queue, ESP_ERR_NO_MEM, TAG, "no memory for rx queue");

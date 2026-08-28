@@ -1,0 +1,112 @@
+#pragma once
+/**
+ * Panel protocol logic, free of ESP-IDF so it can be exercised on a host.
+ *
+ * The message byte layouts and the arming decision live here rather than
+ * inside the task that uses them. Both are things a mistake in is expensive:
+ * the disarm message is "code + off", and sending it when the panel is already
+ * disarmed *arms* it instead.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Internal target numbering, kept from the reference firmware. */
+#define NX8_TGT_AWAY 1
+#define NX8_TGT_STAY 2
+#define NX8_TGT_OFF 3
+
+/* Sentinels for the acknowledgement tracker. */
+#define NX8_ACK_SENT (-2)   /*!< on the wire, not acknowledged yet */
+#define NX8_ACK_STABLE (-1) /*!< nothing outstanding */
+
+typedef enum {
+    NX8_ARM_UNKNOWN = 0, /*!< no partition status decoded yet */
+    NX8_ARM_DISARMED,
+    NX8_ARM_ARMING,  /*!< exit delay running */
+    NX8_ARM_PENDING, /*!< entry delay running */
+    NX8_ARM_ARMED_AWAY,
+    NX8_ARM_ARMED_STAY,
+    NX8_ARM_TRIGGERED,
+} nx8_arm_state_t;
+
+/**
+ * Partition condition flags.
+ *
+ * Only `armed`, `alarm`, `stay`, `ready_to_arm` and `stable` are confirmed
+ * against real hardware -- those are what the reference firmware used. The rest
+ * are extrapolated from the NX-584 *serial* protocol onto the *keypad bus* and
+ * should be treated as unverified until a capture says otherwise.
+ */
+typedef struct {
+    bool armed;
+    bool alarm;
+    bool stay;
+    bool ready_to_arm;
+    bool stable; /*!< false while the panel is mid-transition */
+
+    /* Unverified from here down. */
+    bool siren;
+    bool alarm_memory;
+    bool tamper;
+    bool fire;
+    bool instant;
+    bool chime;
+    bool entry_delay;
+    bool exit_delay;
+    bool bypass_active;
+    uint8_t last_user;
+} nx8_partition_t;
+
+/** Decode a partition status message (type 0x18) starting at its address byte. */
+void nx8_parse_partition(const uint8_t *msg, nx8_partition_t *out);
+
+/** Map decoded flags onto the state reported to the UI and Home Assistant. */
+nx8_arm_state_t nx8_state_from_partition(const nx8_partition_t *p);
+
+/** Internal target matching a set of flags: NX8_TGT_AWAY / STAY / OFF. */
+int nx8_target_from_partition(const nx8_partition_t *p);
+
+/**
+ * Zone bitmap from a status message's six payload bytes.
+ *
+ * Only bits 0-5 of the first payload byte are confirmed; the reference firmware
+ * never read further. Anything beyond that is an assumption.
+ */
+uint64_t nx8_zone_bitmap(const uint8_t *msg, int zone_count);
+
+/* ------------------------------------------------------- send decision */
+
+typedef enum {
+    NX8_SEND_NOTHING = 0, /*!< no command is due */
+    NX8_SEND_ARM_AWAY,
+    NX8_SEND_ARM_STAY,
+    NX8_SEND_DISARM,
+    NX8_SEND_GIVE_UP,      /*!< retries exhausted; stop asking */
+    NX8_SEND_CLEAR_TARGET, /*!< already in the requested state */
+} nx8_send_action_t;
+
+typedef struct {
+    int current; /*!< what the panel reports now */
+    int target;  /*!< last stable state we published */
+    int want;    /*!< what was requested */
+    int acked;   /*!< NX8_ACK_* or an acknowledged target */
+    bool ready_to_arm;
+    bool code_set;
+    int attempts;
+    int max_attempts;
+    bool require_ready_to_disarm;
+} nx8_send_ctx_t;
+
+/**
+ * @brief Decide what the send task should do with the current request.
+ *
+ * Pure: no side effects, so the awkward cases can be enumerated in a test
+ * rather than reasoned about in a task that only runs on real hardware.
+ */
+nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx);
+
+const char *nx8_arm_state_name(nx8_arm_state_t state);
+
+/** Home Assistant alarm_control_panel state string. */
+const char *nx8_arm_state_ha(nx8_arm_state_t state);

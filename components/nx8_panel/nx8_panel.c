@@ -1,4 +1,5 @@
 #include "nx8_panel/nx8_panel.h"
+#include "nx8_panel/nx8_logic.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -24,15 +25,6 @@ static const char *TAG = "nx8_panel";
 /* The panel's own address; every keypad message is sent to it. */
 #define NX8_PANEL_ADDR 0x08
 
-/* Internal target numbering, kept from the reference firmware so the arming
- * handshake below reads the same way: 1 = away, 2 = stay, 3 = disarmed. */
-#define TGT_AWAY 1
-#define TGT_STAY 2
-#define TGT_OFF 3
-
-/* acked_target sentinels */
-#define ACK_SENT (-2)   /*!< command on the wire, not acknowledged yet */
-#define ACK_STABLE (-1) /*!< nothing outstanding */
 
 /* The reference firmware only ever transmits while the panel reports "ready to
  * arm", which also blocks disarming whenever a zone is open -- including the
@@ -73,10 +65,10 @@ static int s_observer_count;
 static TaskHandle_t s_notify_task;
 
 /* Arming handshake state, owned by the receive task and read by the send task. */
-static volatile int s_currentstate = TGT_OFF;
-static volatile int s_new_target = TGT_OFF;
-static volatile int s_acked_target = ACK_STABLE;
-static volatile int s_target = TGT_OFF;
+static volatile int s_currentstate = NX8_TGT_OFF;
+static volatile int s_new_target = NX8_TGT_OFF;
+static volatile int s_acked_target = NX8_ACK_STABLE;
+static volatile int s_target = NX8_TGT_OFF;
 static volatile bool s_r2arm;
 static bool s_first_status = true;
 
@@ -258,7 +250,7 @@ static void parse_partition(void) {
     const bool stable = (f5 & 0x90) == 0;
 
     s_r2arm = (f5 & 0x04) != 0;
-    s_currentstate = armed ? (stay ? TGT_STAY : TGT_AWAY) : TGT_OFF;
+    s_currentstate = armed ? (stay ? NX8_TGT_STAY : NX8_TGT_AWAY) : NX8_TGT_OFF;
 
     if (stable) {
         s_target = s_currentstate;
@@ -269,9 +261,9 @@ static void parse_partition(void) {
         }
         if (s_acked_target >= 0) {
             s_new_target = s_currentstate;
-            s_acked_target = ACK_STABLE;
+            s_acked_target = NX8_ACK_STABLE;
         }
-    } else if (s_acked_target == ACK_STABLE) {
+    } else if (s_acked_target == NX8_ACK_STABLE) {
         /* Someone armed or disarmed at a physical keypad. Track it so the send
          * task does not immediately undo it with a stale target. */
         s_acked_target = s_new_target;
@@ -604,7 +596,7 @@ static void abandon_target(int want, const char *why) {
     ESP_LOGE(TAG, "giving up on target %d after %d attempts: %s",
              want, s_attempts, why);
     s_new_target = s_currentstate;
-    s_acked_target = ACK_STABLE;
+    s_acked_target = NX8_ACK_STABLE;
     s_attempts = 0;
 }
 
@@ -615,70 +607,61 @@ static void nx8_send_task(void *arg) {
         if (xSemaphoreTake(s_send_ok, portMAX_DELAY) != pdTRUE) continue;
 
         int want = s_new_target;
-        if (want == s_target || want == s_acked_target) {
-            s_attempts = 0;
-            continue;
-        }
+        nx8_send_ctx_t decision = {
+            .current = s_currentstate,
+            .target = s_target,
+            .want = want,
+            .acked = s_acked_target,
+            .ready_to_arm = s_r2arm,
+            .code_set = s_code_set,
+            .attempts = s_attempts,
+            .max_attempts = NX8_MAX_SEND_ATTEMPTS,
+            .require_ready_to_disarm = NX8_REQUIRE_READY_TO_DISARM,
+        };
 
-        /* Already in the requested mode: nothing to ask for. Without this a
-         * target abandoned after its retries could be picked up again while
-         * the panel was mid-transition, giving a slow retry loop. */
-        if (want == s_currentstate) {
-            s_new_target = s_currentstate;
-            s_attempts = 0;
-            continue;
-        }
+        /* The decision itself is pure and lives in nx8_logic.c, where its
+         * awkward cases -- above all "never disarm an already-disarmed panel,
+         * because that message arms it" -- are covered by host tests. */
+        nx8_send_action_t action = nx8_decide_send(&decision);
 
-        uint8_t cmd[sizeof(s_cmd_off)];
-        size_t cmd_len;
-
-        if (want == TGT_OFF) {
-            /* Critical: the disarm message is "code + off". Sending it while
-             * already disarmed arms the panel instead. */
-            if (s_currentstate == TGT_OFF) {
-                s_new_target = TGT_OFF;
+        switch (action) {
+            case NX8_SEND_NOTHING:
                 continue;
-            }
-            if (!s_code_set) continue;
-#if NX8_REQUIRE_READY_TO_DISARM
-            if (!s_r2arm) continue;
-#endif
-        } else if (!s_r2arm) {
-            continue;
-        }
-
-        /*
-         * Cap the retries. This command carries the user's PIN, and an
-         * unacknowledged one used to repeat on every single bus slot forever,
-         * because nothing ever cleared ACK_SENT -- which on a real panel is an
-         * invalid-code lockout or a tamper condition.
-         */
-        if (s_attempts >= NX8_MAX_SEND_ATTEMPTS) {
-            abandon_target(want, "no acknowledgement");
-            continue;
+            case NX8_SEND_CLEAR_TARGET:
+                s_new_target = s_currentstate;
+                s_attempts = 0;
+                continue;
+            case NX8_SEND_GIVE_UP:
+                abandon_target(want, "no acknowledgement");
+                continue;
+            default:
+                break;
         }
 
         /* Space the attempts out; the panel needs time to act on the first. */
         if (s_attempts > 0) vTaskDelay(pdMS_TO_TICKS(NX8_RETRY_GAP_MS));
 
-        /* Snapshot the command under the transmit lock: the PIN bytes are
+        /* Snapshot the command under the transmit lock: the code bytes are
          * rewritten from the UI task, so clearing the code mid-flight would
-         * otherwise put a 0000 PIN on the wire. */
+         * otherwise put a 0000 code on the wire. */
+        uint8_t cmd[sizeof(s_cmd_off)];
+        size_t cmd_len = 0;
+
         xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
-        switch (want) {
-            case TGT_AWAY: memcpy(cmd, s_cmd_away, sizeof(s_cmd_away)); cmd_len = sizeof(s_cmd_away); break;
-            case TGT_STAY: memcpy(cmd, s_cmd_stay, sizeof(s_cmd_stay)); cmd_len = sizeof(s_cmd_stay); break;
-            case TGT_OFF:  memcpy(cmd, s_cmd_off,  sizeof(s_cmd_off));  cmd_len = sizeof(s_cmd_off);  break;
-            default:       cmd_len = 0; break;
+        switch (action) {
+            case NX8_SEND_ARM_AWAY: memcpy(cmd, s_cmd_away, sizeof(s_cmd_away)); cmd_len = sizeof(s_cmd_away); break;
+            case NX8_SEND_ARM_STAY: memcpy(cmd, s_cmd_stay, sizeof(s_cmd_stay)); cmd_len = sizeof(s_cmd_stay); break;
+            case NX8_SEND_DISARM:   memcpy(cmd, s_cmd_off,  sizeof(s_cmd_off));  cmd_len = sizeof(s_cmd_off);  break;
+            default: break;
         }
         bool have_code = s_code_set;
         xSemaphoreGive(s_cmd_mutex);
 
         if (!cmd_len) continue;
-        if (want == TGT_OFF && !have_code) continue;
+        if (action == NX8_SEND_DISARM && !have_code) continue;
 
         s_attempts++;
-        s_acked_target = ACK_SENT;
+        s_acked_target = NX8_ACK_SENT;
 
         /* Drop any ack left over from an earlier exchange, or it would confirm
          * this command before it has even been sent. */
@@ -709,18 +692,18 @@ static esp_err_t request_target(int target) {
 
     /* Only ever move between disarmed and an armed mode, never between two
      * armed modes -- the panel will not accept that without a disarm first. */
-    if (target != TGT_OFF && s_currentstate != TGT_OFF) return ESP_ERR_INVALID_STATE;
-    if (target == TGT_OFF && s_currentstate == TGT_OFF) return ESP_ERR_INVALID_STATE;
-    if (target == TGT_OFF && !s_code_set) return ESP_ERR_NOT_ALLOWED;
-    if (target != TGT_OFF && !s_r2arm) return ESP_ERR_NOT_FINISHED;
+    if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) return ESP_ERR_INVALID_STATE;
+    if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) return ESP_ERR_INVALID_STATE;
+    if (target == NX8_TGT_OFF && !s_code_set) return ESP_ERR_NOT_ALLOWED;
+    if (target != NX8_TGT_OFF && !s_r2arm) return ESP_ERR_NOT_FINISHED;
 
     s_new_target = target;
     return ESP_OK;
 }
 
-esp_err_t nx8_panel_arm_away(void) { return request_target(TGT_AWAY); }
-esp_err_t nx8_panel_arm_stay(void) { return request_target(TGT_STAY); }
-esp_err_t nx8_panel_disarm(void) { return request_target(TGT_OFF); }
+esp_err_t nx8_panel_arm_away(void) { return request_target(NX8_TGT_AWAY); }
+esp_err_t nx8_panel_arm_stay(void) { return request_target(NX8_TGT_STAY); }
+esp_err_t nx8_panel_disarm(void) { return request_target(NX8_TGT_OFF); }
 
 esp_err_t nx8_panel_set_code(const char *code) {
     size_t len = code ? strlen(code) : 0;
@@ -790,30 +773,6 @@ void nx8_panel_get_status(nx8_panel_status_t *out_status) {
 }
 
 uint8_t nx8_panel_zone_count(void) { return s_cfg.zone_count; }
-
-const char *nx8_arm_state_name(nx8_arm_state_t state) {
-    switch (state) {
-        case NX8_ARM_DISARMED:   return "Disarmed";
-        case NX8_ARM_ARMING:     return "Arming";
-        case NX8_ARM_PENDING:    return "Entry Delay";
-        case NX8_ARM_ARMED_AWAY: return "Armed Away";
-        case NX8_ARM_ARMED_STAY: return "Armed Stay";
-        case NX8_ARM_TRIGGERED:  return "ALARM";
-        default:                 return "Unknown";
-    }
-}
-
-const char *nx8_arm_state_ha(nx8_arm_state_t state) {
-    switch (state) {
-        case NX8_ARM_DISARMED:   return "disarmed";
-        case NX8_ARM_ARMING:     return "arming";
-        case NX8_ARM_PENDING:    return "pending";
-        case NX8_ARM_ARMED_AWAY: return "armed_away";
-        case NX8_ARM_ARMED_STAY: return "armed_home";
-        case NX8_ARM_TRIGGERED:  return "triggered";
-        default:                 return "unavailable";
-    }
-}
 
 esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     ESP_RETURN_ON_FALSE(config, ESP_ERR_INVALID_ARG, TAG, "no config");

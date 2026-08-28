@@ -1,6 +1,7 @@
 idf_component_register(
         SRCS
           "nx8_panel.c"
+          "nx8_logic.c"
         INCLUDE_DIRS
           "include"
         REQUIRES
