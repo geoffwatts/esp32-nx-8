@@ -289,35 +289,94 @@ decodes to `1956`. A six-digit code presumably fills the trailing byte the same
 way; that is an inference from the spare byte, not something a six-digit panel
 has confirmed.
 
-### Installer programming
+### Installer programming — verified
 
 `*8` followed by the go-to-program code arrives as the ordinary `0xd0` message
-with function `0x01`.
-
-**The code field is six digits, zero padded.** Three bytes, two digits per byte,
-low nibble first, so typing four digits transmits them followed by `00` -- which
-means a four-digit entry already covers the six-digit form of the same code. A
-keypad in four-digit mode windows the digits four at a time exactly as it does
-for a user code: typing five digits sends two separate attempts, not one.
-
-Entering program mode has **not** been achieved on the test panel. The message
-goes out correctly formed and the panel echoes it, but the keypad stays on its
-code prompt and never enters programming, with no error tone. Neither the
-factory default (`9713` / `971300`) nor the code the installer supplied is
-accepted. That is consistent with the code having been changed, and equally
-consistent with Location 21's local programming lockout, which the manual says
-"can only be activated via download" -- that is, remotely. The bus gives no way
-to tell those apart. There is no separate programming protocol: the manual is
+with function `0x01`. There is no separate programming protocol: the manual is
 explicit that *"all modules connected to the NX-6V2 are programmed through the
 keypad"*, and the bus bears that out.
 
-The panel answers with a `0x70` addressed to the requesting keypad. That frame
-is the programming feedback — on a physical keypad it drives the Ready, Armed
-and zone LEDs that show which location and segment you are in, and what data it
-holds. **Its payload has not been decoded.** Until it is, a device can enter
-programming but cannot see where it is, which is not a state worth writing from:
-reading a location back is the only way to confirm a write landed.
+**The code field is six digits, zero padded.** Three bytes, two digits per byte,
+low nibble first, so typing four digits transmits them followed by `00` — a
+four-digit entry already covers the six-digit form of the same code. A keypad in
+four-digit mode windows the digits four at a time exactly as it does for a user
+code, so typing five digits sends two separate attempts rather than one. That is
+easy to mistake for a rejected code: an extra keystroke after a correct code
+sends a second, wrong one and drops you straight back out.
 
-**The disarm message is "code + off".** Sending it to a panel that is already
-disarmed *arms* it. This is the single most dangerous property of the protocol,
-and the reason `nx8_decide_send()` is a pure function with host tests.
+#### Accepted or refused
+
+The panel answers with `0x70`, and its **first byte is the verdict**:
+
+```
+08 d0 c0 | 01 01 91 65 00       keypad → panel, go to program, code 195600
+c0 70    | 00 91 65 00 00 00    REFUSED: 0x00, then the code as submitted
+
+08 d0 c0 | 01 01 05 60 00       keypad → panel, go to program, code 500600
+c0 70    | ff 05 60 00 08 ff    ACCEPTED: 0xff, then the *stored* record
+```
+
+On acceptance the trailing bytes are not an echo — they are the contents of
+locations 42 and 43, the stored go-to-program code and its authorisation. A
+refusal returns what you sent with zero authority instead.
+
+### Reading and writing a location — verified
+
+One message type carries all of it, `0x60`, with the address deciding direction
+and a flags byte deciding intent. `0x20` requests a read.
+
+```
+08 a0 c0 | 00 26                                 read location 38 of module 0
+c0 e0 08 | 00 26 20 03 23 1e 05 3c 08 00 05      the answer
+08 e0 c0 | 20 26 20 04 23 1e 05 3c 08 00 05      write it back as 04
+c0 40    | 01                                    accepted
+```
+
+| Flags | Meaning |
+|---|---|
+| `0x00` | read request, and the reply to one |
+| `0x20` | write |
+| `0x40` | continuation, for locations longer than eight segments |
+
+**Byte three describes the location.** Low nibble is the segment count minus
+one; high nibble is the data type, `0` for a feature-selection bitmap and `2`
+for numerical. Checked against the manual's own wording for every location read
+so far: location 23 returns `0x04` and the manual calls it "five segments of
+feature selection data".
+
+Feature-selection segments are a straight bitmap — bit 1 is the feature the
+manual numbers 1, and it lights zone LED 1. Confirmed by reading all five
+segments of location 23 off the keypad LEDs and matching them byte for byte
+against the same location fetched over the bus.
+
+#### The reply is a window, not a location
+
+The panel always returns **eight bytes starting at the location's own data**, so
+the tail spills into whatever follows it in memory. Location 38 holds a single
+segment, and its reply carries that byte followed by locations 39 and 40:
+
+```
+c0 e0 08 | 00 26 20 | 03 | 23 1e 05 3c 08 00 05
+                      38   39 ── 40 ───────────
+```
+
+That is useful reading — location 24's entry and exit times arrived this way,
+in the tail of location 23, without ever being asked for.
+
+It is a hazard when writing. **A write carries the whole window**, so storing
+one location rewrites its neighbours with whatever bytes the writer happened to
+be holding. Anything that writes must re-read immediately beforehand and send
+back the window it just received, modified in place. Writing from a stale copy
+silently corrupts adjacent locations — and location 42, four bytes past location
+41, is the go-to-program code itself.
+
+#### Verified round trip
+
+Reading back an unchanged write proves nothing: it looks identical to the panel
+ignoring the write. Confirmed instead by changing a value and changing it back,
+on location 38 (swinger shutdown count, one numerical segment):
+
+```
+read → 03     write → 04     read → 04     write → 03     read → 03
+```
+
