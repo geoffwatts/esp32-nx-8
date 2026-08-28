@@ -128,6 +128,12 @@ void test_expander_trouble_bit_is_documented(void);
 void test_both_panels_have_bit_text(void);
 void test_undocumented_bits_return_null(void);
 
+void test_entry_and_exit_time_ranges(void);
+void test_siren_time_range_is_not_the_default(void);
+void test_bit_settings_resolve_to_the_right_bit(void);
+void test_setting_names_are_unique_and_findable(void);
+void test_lookup_is_case_insensitive_and_safe(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -227,6 +233,11 @@ int main(void) {
     RUN_TEST(test_expander_trouble_bit_is_documented);
     RUN_TEST(test_both_panels_have_bit_text);
     RUN_TEST(test_undocumented_bits_return_null);
+    RUN_TEST(test_entry_and_exit_time_ranges);
+    RUN_TEST(test_siren_time_range_is_not_the_default);
+    RUN_TEST(test_bit_settings_resolve_to_the_right_bit);
+    RUN_TEST(test_setting_names_are_unique_and_findable);
+    RUN_TEST(test_lookup_is_case_insensitive_and_safe);
 
     RUN_TEST(test_disarm_during_exit_delay_is_actually_sent);
     RUN_TEST(test_disarm_during_entry_delay_is_actually_sent);

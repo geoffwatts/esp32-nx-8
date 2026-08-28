@@ -149,3 +149,69 @@ void test_undocumented_bits_return_null(void) {
     TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 1, 99));
     TEST_ASSERT_NULL(nx8_prog_bit_name(NX8_MODEL_NX6V2, 23, 99, 1));
 }
+
+/* ------------------------------------------------------ named settings */
+
+/*
+ * Ranges matter more than names here: a range that is wrong in the permissive
+ * direction lets a value onto an alarm panel that the panel will not take, and
+ * one that is wrong the other way silently forbids a legal setting. These four
+ * are quoted in the NX-6V2 manual as "valid entries 30 to 255" and "45 to 255".
+ */
+void test_entry_and_exit_time_ranges(void) {
+    const struct { const char *name; uint8_t lo, hi; } want[] = {
+        {"entry-time-1", 30, 255}, {"exit-time-1", 45, 255},
+        {"entry-time-2", 30, 255}, {"exit-time-2", 45, 255},
+    };
+    for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        const nx8_setting_t *s = nx8_setting_find(NX8_MODEL_NX6V2, want[i].name);
+        TEST_ASSERT_NOT_NULL(s);
+        TEST_ASSERT_EQUAL_UINT8(24, s->location);
+        TEST_ASSERT_EQUAL_UINT8(0, s->bit); /* a whole numerical segment */
+        TEST_ASSERT_EQUAL_UINT8(want[i].lo, s->min);
+        TEST_ASSERT_EQUAL_UINT8(want[i].hi, s->max);
+    }
+}
+
+/* Siren time is "1 to 254" -- neither bound is the lazy 0..255 default, so it
+ * proves the range really came from the manual. */
+void test_siren_time_range_is_not_the_default(void) {
+    const nx8_setting_t *s = nx8_setting_find(NX8_MODEL_NX6V2, "siren-time-minutes");
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_EQUAL_UINT8(40, s->location);
+    TEST_ASSERT_EQUAL_UINT8(4, s->segment);
+    TEST_ASSERT_EQUAL_UINT8(1, s->min);
+    TEST_ASSERT_EQUAL_UINT8(254, s->max);
+}
+
+/* A bit setting points at a bit; a numeric one does not. */
+void test_bit_settings_resolve_to_the_right_bit(void) {
+    const nx8_setting_t *s = nx8_setting_find(NX8_MODEL_NX6V2, "quick-arm");
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_EQUAL_UINT8(23, s->location);
+    TEST_ASSERT_EQUAL_UINT8(1, s->segment);
+    TEST_ASSERT_EQUAL_UINT8(1, s->bit);
+}
+
+void test_setting_names_are_unique_and_findable(void) {
+    for (int m = 0; m <= 1; m++) {
+        int n;
+        const nx8_setting_t *t = nx8_settings((nx8_model_t)m, &n);
+        TEST_ASSERT_GREATER_THAN_INT(100, n);
+        for (int i = 0; i < n; i++) {
+            /* Every entry must be reachable by its own name, which fails if
+             * the generator ever emits a duplicate slug. */
+            TEST_ASSERT_EQUAL_PTR(&t[i], nx8_setting_find((nx8_model_t)m, t[i].name));
+            TEST_ASSERT_TRUE(strlen(t[i].name) > 1);
+            TEST_ASSERT_TRUE(t[i].segment >= 1);
+            if (t[i].bit) TEST_ASSERT_TRUE(t[i].bit <= 8);
+            else TEST_ASSERT_TRUE(t[i].min <= t[i].max);
+        }
+    }
+}
+
+void test_lookup_is_case_insensitive_and_safe(void) {
+    TEST_ASSERT_NOT_NULL(nx8_setting_find(NX8_MODEL_NX6V2, "QUICK-ARM"));
+    TEST_ASSERT_NULL(nx8_setting_find(NX8_MODEL_NX6V2, "no-such-setting"));
+    TEST_ASSERT_NULL(nx8_setting_find(NX8_MODEL_NX6V2, NULL));
+}

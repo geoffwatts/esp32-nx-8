@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Build a named setting tree from the NetworX installation manuals.
+
+Raw location access -- "location 24, segment 1, set it to 45" -- needs the
+manual open beside you and gives no protection against typing a value the panel
+will not take. The manuals already name every feature bit and every numerical
+segment, and state the valid range for most of them, so the tree is generated
+rather than curated by hand.
+
+Two settings shapes, matching the two data types on the wire:
+
+    bit      one of eight in a feature-selection segment, on or off
+    numeric  a whole segment holding a number, with a range where the manual
+             states one
+
+Each gets a slug taken from the manual's own wording, so `config set quick-arm
+off` reaches location 23 segment 1 bit 1 without anyone needing to know that.
+"""
+
+import re
+import sys
+
+sys.path.insert(0, "tools")
+import importlib.util
+_spec = importlib.util.spec_from_file_location("loc", "tools/extract_locations.py")
+_loc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_loc)
+
+
+def slug(text, used):
+    s = text.lower()
+    s = re.sub(r"\(.*?\)", " ", s)
+    s = re.sub(r"\b(on|if|enables?|the|a|an|is|to|for|of|in|when|and|upon|during)\b", " ", s)
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    words = [w for w in s.split("-") if w]
+    # The distinguishing word is usually last ("keypad sounds for expander
+    # troubled"), so drop from the front when trimming rather than the back.
+    while len("-".join(words)) > 28 and len(words) > 2:
+        words.pop(0)
+    s = "-".join(words)[:28].strip("-") or "setting"
+    base, n = s, 2
+    while s in used:
+        s = "%s-%d" % (base[:26], n)
+        n += 1
+    used.add(s)
+    return s
+
+
+def numeric_segments(text, heading_re):
+    """(location, segment) -> (name, min, max) for numerical segments.
+
+    Two passes. Manuals name a location twice -- a heading line and a
+    description line, both starting "Location 24" -- so a single pass that
+    guessed a name whenever a block had no segment headings would take the
+    heading block's name and then refuse the real one. Segments first,
+    everywhere; only then fill in locations that genuinely have none.
+    """
+    out = {}
+    blocks = []
+    for block in re.split(heading_re, text):
+        m = re.match(r"\s*Location (\d+)", block, re.I)
+        if not m:
+            continue
+        loc = int(m.group(1))
+        blocks.append((loc, block))
+
+        for sm in re.finditer(r"^Segment (\d+)\s*[-–]\s*(.+?)(?:\.|$)", block, re.M):
+            seg, desc = int(sm.group(1)), sm.group(2)
+            # "Default is 30, valid entries 30 to 255 seconds" usually follows
+            # the heading rather than sitting on it, so look past the sentence.
+            # Stop at the next segment heading: overrunning into it picked up
+            # the neighbour's range, which is worse than having none.
+            window = block[sm.start():sm.start() + 260]
+            nxt = re.search(r"\n\s*Segment \d+\s*[-–]", window)
+            if nxt:
+                window = window[:nxt.start()]
+            rng = (re.search(r"valid entries\s+(\d+)\s+to\s+(\d+)", window, re.I)
+                   or re.search(r"(\d+)\s+to\s+(\d+)", window))
+            lo, hi = (int(rng.group(1)), int(rng.group(2))) if rng else (0, 255)
+            if hi > 255 or lo > hi:
+                lo, hi = 0, 255
+            name = re.split(r",|\bProgram\b", desc)[0]
+            name = re.sub(r"\s+", " ", name).strip(" .-")
+            if name:
+                out.setdefault((loc, seg), (name[:44], lo, hi))
+
+    # Single-segment locations describe the value in their own paragraph and
+    # never write a "Segment 1 -" heading at all.
+    have = {loc for (loc, _) in out}
+    for loc, block in blocks:
+        if loc in have:
+            continue
+        hm = re.match(r"\s*Location \d+\s*[-–]\s*(.+?)(?:\n|$)", block, re.I)
+        if not hm:
+            continue
+        rng = re.search(r"(\d+)\s+to\s+(\d+)", block[:400])
+        lo, hi = (int(rng.group(1)), int(rng.group(2))) if rng else (0, 255)
+        if hi > 255 or lo > hi:
+            lo, hi = 0, 255
+        nm = re.sub(r"\s+", " ", hm.group(1)).strip(" .-")
+        if nm:
+            out[(loc, 1)] = (nm[:44], lo, hi)
+    return out
+
+
+def build(model, manual, bits, numerics, descs):
+    used = set()
+    rows = []
+    for (loc, seg, bit) in sorted(bits):
+        text = bits[(loc, seg, bit)]
+        rows.append((loc, seg, bit, 0, 1, slug(text, used), text))
+    for (loc, seg) in sorted(numerics):
+        if descs.get(loc) and descs[loc][2] != 2:
+            continue  # the location is feature bits; this heading is not a value
+        name, lo, hi = numerics[(loc, seg)]
+        rows.append((loc, seg, 0, lo, hi, slug(name, used), name))
+    return sorted(rows)
+
+
+def emit(name, rows):
+    print("static const nx8_setting_t %s[] = {" % name)
+    for loc, seg, bit, lo, hi, sl, text in rows:
+        text = text.replace("\\", "").replace('"', "'")
+        print('    {%3d, %2d, %d, %3d, %3d, "%s", "%s"},' % (loc, seg, bit, lo, hi, sl, text))
+    print("};")
+
+
+if __name__ == "__main__":
+    nx6_text = open("/tmp/nx6.txt", errors="replace").read()
+    nx8_text = open("/tmp/nx8.txt", errors="replace").read()
+
+    nx6 = build("nx6v2", nx6_text,
+                _loc.parse_bits_nx6(nx6_text),
+                numeric_segments(nx6_text, r"(?m)^(?=Location \d+)"),
+                _loc.parse_nx6(nx6_text))
+    nx8 = build("nx8", nx8_text,
+                _loc.parse_bits_nx8(nx8_text),
+                numeric_segments(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
+                _loc.parse_nx8(nx8_text))
+
+    if "--stats" in sys.argv:
+        for nm, rows in (("NX-6V2", nx6), ("NX-8", nx8)):
+            b = sum(1 for r in rows if r[2])
+            print("%s: %d settings (%d bits, %d numeric)" % (nm, len(rows), b, len(rows) - b),
+                  file=sys.stderr)
+        print("\nsample:", file=sys.stderr)
+        for r in nx6[:6] + [r for r in nx6 if r[2] == 0][:6]:
+            print("  %-26s loc %3d seg %-2d %s" %
+                  (r[5], r[0], r[1], ("bit %d" % r[2]) if r[2] else "%d-%d" % (r[3], r[4])),
+                  file=sys.stderr)
+        sys.exit(0)
+
+    emit("s_set_nx6v2", nx6)
+    print()
+    emit("s_set_nx8", nx8)

@@ -97,6 +97,9 @@ static void cmd_help(bool authed) {
     out("  unlock / lock       allow or forbid writes in this session\r\n");
     out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
+    out("  config [text]       search settings by name\r\n");
+    out("  config get <name>   read one setting\r\n");
+    out("  config set <name> <on|off|number>\r\n");
     out("  prog read <loc>     show a programming location\r\n");
     out("  prog set <loc> <seg> <val>   change one segment, then verify it\r\n");
     out("  reboot\r\n");
@@ -308,6 +311,88 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
     } else if (!*authed) {
         /* Everything past this point changes configuration. */
         out("'%s' needs a login first\r\n", cmd);
+    } else if (!strcmp(cmd, "config")) {
+        nx8_model_t model = (nx8_model_t)settings_load_model();
+
+        if (argc < 2 || (strcmp(argv[1], "get") && strcmp(argv[1], "set"))) {
+            /* No subcommand: treat the argument as a search over the names. */
+            const char *filter = argc > 1 ? argv[1] : NULL;
+            int n, shown = 0;
+            const nx8_setting_t *t = nx8_settings(model, &n);
+
+            out("%s settings", nx8_model_name(model));
+            if (filter) out(" matching \"%s\"", filter);
+            out("\r\n");
+            for (int i = 0; i < n; i++) {
+                if (filter && !strcasestr(t[i].name, filter) &&
+                    !strcasestr(t[i].text, filter)) {
+                    continue;
+                }
+                if (t[i].bit) {
+                    out("  %-28s on/off    %s\r\n", t[i].name, t[i].text);
+                } else {
+                    out("  %-28s %3u-%-3u  %s\r\n", t[i].name, t[i].min, t[i].max,
+                        t[i].text);
+                }
+                shown++;
+            }
+            out("%d of %d%s\r\n", shown, n,
+                filter ? "" : "   (config <text> to narrow this down)");
+        } else {
+            const nx8_setting_t *set = argc > 2 ? nx8_setting_find(model, argv[2]) : NULL;
+            nx8_prog_location_t loc;
+
+            if (!set) {
+                out("no setting called '%s' -- 'config <text>' searches\r\n",
+                    argc > 2 ? argv[2] : "");
+            } else if (!strcmp(argv[1], "set") && !*prog) {
+                out("writes are locked -- 'unlock' first\r\n");
+            } else if (nx8_prog_read(0, set->location, &loc) != ESP_OK) {
+                out("could not read location %u\r\n", set->location);
+            } else if (set->segment < 1 || set->segment > loc.segments) {
+                /* The manual and the panel disagree about this location's
+                 * shape; writing into it would land somewhere unintended. */
+                out("the panel says location %u has %d segment%s, the manual\r\n"
+                    "expects segment %u. Refusing -- check 'model'.\r\n",
+                    set->location, loc.segments, loc.segments == 1 ? "" : "s",
+                    set->segment);
+            } else {
+                uint8_t cur = loc.data[set->segment - 1];
+
+                if (!strcmp(argv[1], "get")) {
+                    if (set->bit) {
+                        out("%s = %s   (%s)\r\n", set->name,
+                            (cur & (1 << (set->bit - 1))) ? "on" : "off", set->text);
+                    } else {
+                        out("%s = %u   (%s, %u-%u)\r\n", set->name, cur, set->text,
+                            set->min, set->max);
+                    }
+                } else if (argc < 4) {
+                    out("usage: config set %s %s\r\n", set->name,
+                        set->bit ? "on|off" : "<number>");
+                } else if (set->bit) {
+                    bool on = !strcasecmp(argv[3], "on") || !strcmp(argv[3], "1");
+                    uint8_t want = on ? (uint8_t)(cur | (1 << (set->bit - 1)))
+                                      : (uint8_t)(cur & ~(1 << (set->bit - 1)));
+                    esp_err_t err = nx8_prog_set(0, set->location, set->segment - 1, want);
+                    out(err == ESP_OK ? "%s = %s\r\n" : "failed to set %s (%s)\r\n",
+                        set->name, err == ESP_OK ? (on ? "on" : "off")
+                                                 : esp_err_to_name(err));
+                } else {
+                    int v = atoi(argv[3]);
+                    if (v < set->min || v > set->max) {
+                        out("%s takes %u to %u; %d is outside that\r\n",
+                            set->name, set->min, set->max, v);
+                    } else {
+                        esp_err_t err =
+                            nx8_prog_set(0, set->location, set->segment - 1, (uint8_t)v);
+                        out(err == ESP_OK ? "%s = %d\r\n" : "failed to set %s (%s)\r\n",
+                            set->name, err == ESP_OK ? v : 0);
+                        if (err != ESP_OK) out("  %s\r\n", esp_err_to_name(err));
+                    }
+                }
+            }
+        }
     } else if (!strcmp(cmd, "unlock")) {
         /*
          * A local interlock, and honest about being one. The panel does not

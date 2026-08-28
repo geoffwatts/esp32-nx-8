@@ -50,6 +50,28 @@ typedef struct {
  */
 const char *nx8_prog_bit_name(nx8_model_t model, uint8_t location, int segment, int bit);
 
+typedef struct {
+    uint8_t location;
+    uint8_t segment; /*!< 1-based, as the manual numbers them */
+    uint8_t bit;     /*!< 0 for a whole numerical segment, else the bit 1..8 */
+    uint8_t min;     /*!< numerical only */
+    uint8_t max;
+    const char *name; /*!< slug, e.g. "entry-time-1" */
+    const char *text; /*!< the manual's own wording */
+} nx8_setting_t;
+
+/**
+ * Every setting the manual names, so a change can be made by name and range
+ * checked rather than by location, segment and hand-computed bitmask.
+ *
+ * Generated from the manuals: each feature bit becomes an on/off setting and
+ * each numerical segment a bounded value.
+ */
+const nx8_setting_t *nx8_settings(nx8_model_t model, int *count);
+
+/** Look one up by slug, or NULL. */
+const nx8_setting_t *nx8_setting_find(nx8_model_t model, const char *name);
+
 /** "NX-6V2" or "NX-8". */
 const char *nx8_model_name(nx8_model_t model);
 
