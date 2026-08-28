@@ -8,7 +8,8 @@
 - Diagnostics: `components/diag` (in-RAM log ring, high rate), `components/evlog` (flash event log, low rate), `components/ota` (updates). Bus traffic goes to RAM and events go to flash -- never the other way round, or the flash wears out in about a year.
 - Partition tables are per-board (`partitions_ota_4mb.csv`, `partitions_ota_16mb.csv`); changing them means a full erase, so batch any such change.
 - Application modules: `components/ui` (LVGL screens + `ui_nav` router), `components/wifi`, `components/storage`; public headers sit in each module's `include/` subdir.
-- `NX-8-alarm/` is the upstream ESP8266 reference firmware, kept as documentation for the bus protocol and wiring. It is not built.
+- `docs/PROTOCOL.md` is the bus reference: message shapes, byte layouts, and crucially which parts are verified against real hardware versus inferred from the NX-584 serial spec. Update it when a capture confirms or disproves something.
+- `docs/reference/` holds the vendored schematic and enrolment notes from the upstream ESP8266 project (Apache 2.0). The upstream repository is no longer needed to work on this one.
 - `include/` for project-wide headers, `lib/` or `managed_components/` for vendor deps, and `test/` for PlatformIO-based tests.
 
 ## Build, Flash, Monitor

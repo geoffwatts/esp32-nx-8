@@ -11,8 +11,14 @@ enrolling the new keypad.
 
 This is an ESP-IDF port of HomeAccessoryKid's
 [NX-8-alarm](https://github.com/HomeACcessoryKid/NX-8-alarm) firmware, which
-runs on an ESP8266 and exports over HomeKit. The bus protocol handling is a
-direct port; the transport and the UI are new.
+runs on an ESP8266 and exports over HomeKit. The bus protocol handling started
+as a direct port; the transport and the UI are new.
+
+You do not need that repository to work on this one. What the port learned from
+it is written up in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**, which also records
+which parts have been confirmed against a live panel and which are still
+inference — a distinction the original never made. The schematic and enrolment
+notes are vendored under [`docs/reference/`](docs/reference/NOTICE.md).
 
 ## Hardware
 
@@ -66,7 +72,7 @@ Notes for this wiring:
   to something survivable. At 4000 baud it costs nothing.
 
 **4512 bus driver.** HomeAccessoryKid's original schematic
-(`NX-8-alarm/NX8-to-ESP8266-schema.png`): a 4512 at a fixed address with its
+(`docs/reference/NX8-to-ESP8266-schema.png`): a 4512 at a fixed address with its
 address pin grounded, inhibit (15) driven from the TX pin through a 180k base
 resistor into an NPN with a 10k collector to the 12 V bus, and Z-output (14) on
 the data line — so a **high** on the TX pin pulls the bus low. RX comes from a
@@ -373,6 +379,13 @@ asserted no matter how the surrounding task is rewritten.
 
 These three files are deliberately free of ESP-IDF headers so they can be built
 for a host. Keep protocol logic in them and hardware concerns out.
+
+## Documentation
+
+| | |
+|---|---|
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | The keypad bus: framing, addresses, message shapes, byte layouts, and what is verified versus inferred |
+| [`docs/reference/`](docs/reference/NOTICE.md) | Vendored schematic and enrolment notes from the upstream ESP8266 project |
 
 ## Layout
 

@@ -9,8 +9,10 @@ managed_components
 # "SDKCONFIG_DEFAULTS '...' does not exist".
 /sdkconfig.*
 
-# Upstream ESP8266 reference firmware, kept locally for comparison. The parts
-# the docs reference (schematic, NX6v2 notes) are vendored under docs/.
+# Upstream ESP8266 reference firmware, if you still have a copy checked out
+# here. Nothing needs it any more: the schematic and enrolment notes are
+# vendored under docs/reference/, and what the firmware taught us is written up
+# in docs/PROTOCOL.md.
 NX-8-alarm
 
 # Resolved by the component manager per target, so it flips between

@@ -65,7 +65,7 @@
  * A pin low therefore means a bus low, hence NX8_BUS_TX_INVERTED = false.
  *
  * For HomeAccessoryKid's original 4512 + NPN interface instead
- * (NX-8-alarm/NX8-to-ESP8266-schema.png), wire RX through the 33k/10k divider
+ * (docs/reference/NX8-to-ESP8266-schema.png), wire RX through the 33k/10k divider
  * and set:
  *     #define NX8_BUS_TX_OPEN_DRAIN (false)
  *     #define NX8_BUS_TX_INVERTED   (true)

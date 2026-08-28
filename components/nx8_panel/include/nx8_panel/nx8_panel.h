@@ -4,7 +4,8 @@
  *
  * Presents the panel as one partition's arming state plus a set of zones, and
  * accepts arm/disarm requests.  The wire behaviour is a port of
- * HomeAccessoryKid's NX-8-alarm firmware: we enrol on the bus as a keypad at
+ * HomeAccessoryKid's NX-8-alarm firmware; see docs/PROTOCOL.md. We enrol on
+ * the bus as a keypad at
  * address 0x d8, answer the panel's supervision polls, decode the broadcast
  * status messages, and arm or disarm by emulating keypad button presses.
  *
@@ -24,7 +25,7 @@
 #define NX8_MAX_ZONES 48
 
 /** Default keypad address. Must be a slot the panel is not already using; see
- *  the enrolment notes in NX-8-alarm/NX6v2_Compatibility_and_Lessons_Learned.md */
+ *  docs/reference/NX6v2_Compatibility_and_Lessons_Learned.md for enrolment. */
 #define NX8_DEFAULT_KEYPAD_ADDR 0xd8
 
 typedef struct {

@@ -4,7 +4,7 @@
 
 /*
  * Frames lifted from the capture in
- * NX-8-alarm/NX6v2_Compatibility_and_Lessons_Learned.md, which shows real
+ * docs/reference/NX6v2_Compatibility_and_Lessons_Learned.md, which shows real
  * traffic with its checksum bytes:
  *
  *     1c0 10 d0 91      -> message c0 10, crc d0 91
