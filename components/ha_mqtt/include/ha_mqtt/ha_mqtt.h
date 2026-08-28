@@ -1,0 +1,45 @@
+#pragma once
+/**
+ * Home Assistant bridge.
+ *
+ * Publishes the NX-8 panel over MQTT using Home Assistant's discovery
+ * convention, so HA creates the entities on its own with no YAML:
+ *
+ *   alarm_control_panel  the partition, with arm_home / arm_away / disarm
+ *   binary_sensor        one per zone, plus ready-to-arm, fire, tamper and a
+ *                        connectivity sensor for the keypad bus
+ *   sensor               the last user number to operate the panel
+ *
+ * State topics live under <prefix>/<node_id>/ and are retained, and a last
+ * will on <prefix>/<node_id>/status marks every entity unavailable if this
+ * device drops off the network.
+ *
+ * Registers itself as an nx8_panel observer; publishing happens on its own
+ * task so the bus timing is never blocked by network I/O.
+ */
+
+#include <stdbool.h>
+
+#include "esp_err.h"
+
+typedef struct {
+    char uri[128];        /*!< mqtt://host:1883, or mqtts:// for TLS */
+    char username[64];    /*!< empty for an anonymous broker */
+    char password[64];
+    char node_id[32];     /*!< topic and unique-id root; defaults to nx8_<mac> */
+    char device_name[48]; /*!< shown as the HA device name */
+    char prefix[24];      /*!< state topic root, default "nx8" */
+    char discovery[24];   /*!< discovery root, default "homeassistant" */
+} ha_mqtt_config_t;
+
+/** Fill in the defaults, including a node id derived from the Wi-Fi MAC. */
+void ha_mqtt_default_config(ha_mqtt_config_t *config);
+
+esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config);
+
+esp_err_t ha_mqtt_stop(void);
+
+bool ha_mqtt_is_connected(void);
+
+/** Broker host as configured, for the on-screen status page. */
+const char *ha_mqtt_uri(void);

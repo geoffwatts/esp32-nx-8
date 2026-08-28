@@ -1,0 +1,254 @@
+#include "ui/screens/screen_panel.h"
+
+#include <stdio.h>
+
+#include <esp_log.h>
+
+#include "ha_mqtt/ha_mqtt.h"
+#include "lvgl.h"
+#include "nx8_panel/nx8_panel.h"
+#include "ui/ui_nav.h"
+#include "ui/ui_theme.h"
+#include "wifi/wifi.h"
+
+static const char *TAG = "screen_panel";
+
+/* How long a rejected arm/disarm message stays on screen. */
+#define MESSAGE_MS 3000
+
+static lv_obj_t *status_card;
+static lv_obj_t *state_label;
+static lv_obj_t *detail_label;
+static lv_obj_t *message_label;
+static lv_obj_t *link_label;
+static lv_obj_t *zone_wrap;
+static lv_obj_t *zone_chip[NX8_MAX_ZONES];
+static lv_timer_t *message_timer;
+
+static lv_color_t state_color(nx8_arm_state_t state) {
+    switch (state) {
+        case NX8_ARM_DISARMED:   return UI_COL_DISARMED;
+        case NX8_ARM_ARMED_AWAY:
+        case NX8_ARM_ARMED_STAY: return UI_COL_ARMED;
+        case NX8_ARM_ARMING:
+        case NX8_ARM_PENDING:    return UI_COL_PENDING;
+        case NX8_ARM_TRIGGERED:  return UI_COL_ALARM;
+        default:                 return UI_COL_UNKNOWN;
+    }
+}
+
+static void clear_message(lv_timer_t *timer) {
+    if (message_label) lv_label_set_text(message_label, "");
+    message_timer = NULL;
+}
+
+static void show_message(const char *text) {
+    if (!message_label) return;
+    lv_label_set_text(message_label, text);
+    if (message_timer) lv_timer_del(message_timer);
+    message_timer = lv_timer_create(clear_message, MESSAGE_MS, NULL);
+    lv_timer_set_repeat_count(message_timer, 1);
+}
+
+static void arm_away_cb(lv_event_t *e) {
+    esp_err_t err = nx8_panel_arm_away();
+    if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+}
+
+static void arm_stay_cb(lv_event_t *e) {
+    esp_err_t err = nx8_panel_arm_stay();
+    if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+}
+
+static void disarm_cb(lv_event_t *e) {
+    esp_err_t err = nx8_panel_disarm();
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        /* No code stored yet, so send the user somewhere useful. */
+        ui_nav_show_code_setup();
+        return;
+    }
+    if (err != ESP_OK) show_message(nx8_panel_error_text(err));
+}
+
+static void settings_cb(lv_event_t *e) { ui_nav_show_settings(); }
+
+/** A flat, evenly spaced action button. */
+static lv_obj_t *action_button(lv_obj_t *parent, const char *text, lv_color_t color, lv_event_cb_t cb) {
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_flex_grow(btn, 1);
+    lv_obj_set_height(btn, LV_PCT(100));
+    lv_obj_set_style_bg_color(btn, color, 0);
+    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *label = lv_label_create(btn);
+    lv_label_set_text(label, text);
+    lv_obj_center(label);
+    return btn;
+}
+
+static void update_link_label(void) {
+    char ip[16];
+    if (!link_label) return;
+
+    if (!wifi_is_connected()) {
+        lv_label_set_text(link_label, LV_SYMBOL_WARNING " offline");
+        lv_obj_set_style_text_color(link_label, UI_COL_PENDING, 0);
+    } else if (ha_mqtt_is_connected()) {
+        wifi_get_ip(ip, sizeof(ip));
+        lv_label_set_text_fmt(link_label, LV_SYMBOL_WIFI " %s", ip);
+        lv_obj_set_style_text_color(link_label, UI_COL_MUTED, 0);
+    } else {
+        lv_label_set_text(link_label, LV_SYMBOL_WIFI " no broker");
+        lv_obj_set_style_text_color(link_label, UI_COL_PENDING, 0);
+    }
+}
+
+static void refresh(const nx8_panel_status_t *st) {
+    if (!state_label) return;
+
+    lv_obj_set_style_bg_color(status_card, state_color(st->state), 0);
+    lv_label_set_text(state_label, nx8_arm_state_name(st->state));
+
+    if (!st->bus_ok) {
+        lv_label_set_text(detail_label, "No keypad bus");
+    } else if (st->state == NX8_ARM_TRIGGERED) {
+        lv_label_set_text(detail_label, st->siren ? "Siren sounding" : "Alarm memory");
+    } else if (st->ready_to_arm) {
+        lv_label_set_text(detail_label, "Ready to arm");
+    } else {
+        lv_label_set_text(detail_label, "Not ready - zone open");
+    }
+
+    for (int z = 0; z < nx8_panel_zone_count(); z++) {
+        uint64_t bit = (uint64_t)1 << z;
+        lv_color_t color = UI_COL_ZONE_SHUT;
+
+        if (st->zones_bypassed & bit) {
+            color = UI_COL_ZONE_BYP;
+        } else if (st->zones_open & bit) {
+            color = UI_COL_ZONE_OPEN;
+        }
+        lv_obj_set_style_bg_color(zone_chip[z], color, 0);
+    }
+
+    update_link_label();
+}
+
+static void on_status(const nx8_panel_status_t *status) { refresh(status); }
+
+static void create(void *arg) {
+    ESP_LOGI(TAG, "Screen Create");
+
+    lv_obj_t *scr = lv_scr_act();
+    lv_obj_set_style_bg_color(scr, UI_COL_BG, 0);
+    lv_obj_set_style_text_color(scr, UI_COL_TEXT, 0);
+    lv_obj_set_style_pad_all(scr, 6, 0);
+    lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(scr, 6, 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* --- header ------------------------------------------------------- */
+    lv_obj_t *header = lv_obj_create(scr);
+    lv_obj_remove_style_all(header);
+    lv_obj_set_size(header, LV_PCT(100), 28);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *gear = lv_button_create(header);
+    lv_obj_set_size(gear, 40, 28);
+    lv_obj_set_style_bg_color(gear, UI_COL_CARD, 0);
+    lv_obj_add_event_cb(gear, settings_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *gear_label = lv_label_create(gear);
+    lv_label_set_text(gear_label, LV_SYMBOL_SETTINGS);
+    lv_obj_center(gear_label);
+
+    link_label = lv_label_create(header);
+    lv_label_set_text(link_label, "");
+
+    /* --- status card -------------------------------------------------- */
+    status_card = lv_obj_create(scr);
+    lv_obj_remove_style_all(status_card);
+    lv_obj_set_size(status_card, LV_PCT(100), 78);
+    lv_obj_set_style_radius(status_card, 8, 0);
+    lv_obj_set_style_bg_opa(status_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(status_card, UI_COL_UNKNOWN, 0);
+    lv_obj_set_flex_flow(status_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(status_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(status_card, LV_OBJ_FLAG_SCROLLABLE);
+
+    state_label = lv_label_create(status_card);
+    lv_obj_set_style_text_font(state_label, UI_FONT_LARGE, 0);
+    lv_obj_set_style_text_color(state_label, lv_color_white(), 0);
+    lv_label_set_text(state_label, "...");
+
+    detail_label = lv_label_create(status_card);
+    lv_obj_set_style_text_color(detail_label, lv_color_white(), 0);
+    lv_label_set_text(detail_label, "Waiting for panel");
+
+    message_label = lv_label_create(scr);
+    lv_obj_set_width(message_label, LV_PCT(100));
+    lv_obj_set_style_text_align(message_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(message_label, UI_COL_PENDING, 0);
+    lv_label_set_text(message_label, "");
+
+    /* --- zones -------------------------------------------------------- */
+    zone_wrap = lv_obj_create(scr);
+    lv_obj_remove_style_all(zone_wrap);
+    lv_obj_set_width(zone_wrap, LV_PCT(100));
+    lv_obj_set_flex_grow(zone_wrap, 1);
+    lv_obj_set_flex_flow(zone_wrap, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(zone_wrap, 5, 0);
+    lv_obj_set_style_pad_column(zone_wrap, 5, 0);
+
+    for (int z = 0; z < nx8_panel_zone_count(); z++) {
+        lv_obj_t *chip = lv_obj_create(zone_wrap);
+        lv_obj_remove_style_all(chip);
+        lv_obj_set_size(chip, 52, 34);
+        lv_obj_set_style_radius(chip, 6, 0);
+        lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(chip, UI_COL_ZONE_SHUT, 0);
+        lv_obj_clear_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *label = lv_label_create(chip);
+        lv_label_set_text_fmt(label, "Z%d", z + 1);
+        lv_obj_set_style_text_color(label, UI_COL_TEXT, 0);
+        lv_obj_center(label);
+
+        zone_chip[z] = chip;
+    }
+
+    /* --- actions ------------------------------------------------------ */
+    lv_obj_t *actions = lv_obj_create(scr);
+    lv_obj_remove_style_all(actions);
+    lv_obj_set_size(actions, LV_PCT(100), 48);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(actions, 6, 0);
+
+    action_button(actions, "Away", UI_COL_ARMED, arm_away_cb);
+    action_button(actions, "Stay", UI_COL_ARMED, arm_stay_cb);
+    action_button(actions, "Disarm", UI_COL_DISARMED, disarm_cb);
+
+    nx8_panel_status_t status;
+    nx8_panel_get_status(&status);
+    refresh(&status);
+}
+
+static void destroy(void) {
+    if (message_timer) {
+        lv_timer_del(message_timer);
+        message_timer = NULL;
+    }
+    status_card = NULL;
+    state_label = NULL;
+    detail_label = NULL;
+    message_label = NULL;
+    link_label = NULL;
+    zone_wrap = NULL;
+}
+
+const ui_screen_t screen_panel = {
+    .create = create,
+    .destroy = destroy,
+    .on_status = on_status,
+};

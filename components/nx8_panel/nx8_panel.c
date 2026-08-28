@@ -1,0 +1,571 @@
+#include "nx8_panel/nx8_panel.h"
+
+#include <string.h>
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+static const char *TAG = "nx8_panel";
+
+/* Longest message we decode is the ten-byte partition status plus its CRC. */
+#define NX8_MSG_MAX 16
+
+#define NX8_MAX_OBSERVERS 4
+
+/* The panel's own address; every keypad message is sent to it. */
+#define NX8_PANEL_ADDR 0x08
+
+/* Internal target numbering, kept from the reference firmware so the arming
+ * handshake below reads the same way: 1 = away, 2 = stay, 3 = disarmed. */
+#define TGT_AWAY 1
+#define TGT_STAY 2
+#define TGT_OFF 3
+
+/* acked_target sentinels */
+#define ACK_SENT (-2)   /*!< command on the wire, not acknowledged yet */
+#define ACK_STABLE (-1) /*!< nothing outstanding */
+
+/* The reference firmware only ever transmits while the panel reports "ready to
+ * arm", which also blocks disarming whenever a zone is open -- including the
+ * entry delay, the one moment a remote disarm is most wanted. Arming still
+ * requires it, since arming a not-ready panel is what the flag is there to
+ * prevent. Set to 1 to restore the original behaviour. */
+#define NX8_REQUIRE_READY_TO_DISARM 0
+
+typedef struct {
+    nx8_panel_observer_t cb;
+    void *ctx;
+} observer_t;
+
+static nx8_panel_config_t s_cfg;
+static bool s_ready;
+
+static SemaphoreHandle_t s_mutex;
+static SemaphoreHandle_t s_send_ok; /*!< given when the bus is free to talk on */
+static SemaphoreHandle_t s_acked;   /*!< given when the panel acknowledges a command */
+
+static nx8_panel_status_t s_status;
+static nx8_panel_status_t s_last_notified;
+
+static observer_t s_observers[NX8_MAX_OBSERVERS];
+static int s_observer_count;
+static TaskHandle_t s_notify_task;
+
+/* Arming handshake state, owned by the receive task and read by the send task. */
+static volatile int s_currentstate = TGT_OFF;
+static volatile int s_new_target = TGT_OFF;
+static volatile int s_acked_target = ACK_STABLE;
+static volatile int s_target = TGT_OFF;
+static volatile bool s_r2arm;
+static bool s_first_status = true;
+
+/* Outgoing messages. The keypad address is filled in by nx8_panel_init(). */
+static uint8_t s_ack_poll[3] = {NX8_PANEL_ADDR, 0x44, 0x00};
+static uint8_t s_ack_pin[3] = {NX8_PANEL_ADDR, 0x40, 0x00};
+static uint8_t s_cmd_stay[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01};
+static uint8_t s_cmd_away[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x02, 0x01};
+static uint8_t s_cmd_off[8] = {NX8_PANEL_ADDR, 0xd0, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01, 0, 0, 0};
+static bool s_code_set;
+
+/* Receive-side scratch, owned by the receive task. */
+static uint8_t s_msg[NX8_MSG_MAX];
+static uint16_t s_pushback;
+static bool s_have_pushback;
+
+/* Tick at which each zone stops being reported as open. */
+static TickType_t s_zone_deadline[NX8_MAX_ZONES];
+
+/* ------------------------------------------------------------- publishing */
+
+/**
+ * Hand the status change to the notify task.
+ *
+ * Observers must never run on the bus tasks: the UI observer waits on the LVGL
+ * lock, which a full-screen redraw holds for tens of milliseconds, and a
+ * receive task stalled that long stops answering the panel's supervision polls.
+ */
+static void publish(void) {
+    if (s_notify_task) xTaskNotifyGive(s_notify_task);
+}
+
+static void nx8_notify_task(void *arg) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        nx8_panel_status_t snapshot;
+        bool changed;
+
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        s_status.code_set = s_code_set;
+        changed = memcmp(&s_status, &s_last_notified, sizeof(s_status)) != 0;
+        if (changed) s_last_notified = s_status;
+        snapshot = s_status;
+        xSemaphoreGive(s_mutex);
+
+        if (!changed) continue;
+        for (int i = 0; i < s_observer_count; i++) {
+            s_observers[i].cb(&snapshot, s_observers[i].ctx);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- parsing */
+
+/**
+ * Partition status, message 0x18.  Byte layout follows the NX-584 partition
+ * status message: s_msg[2] is the partition number and s_msg[3..8] are the
+ * condition flag bytes.
+ */
+static void parse_partition(void) {
+    const uint8_t f1 = s_msg[3]; /* bit1 fire, bit6 armed, bit7 instant */
+    const uint8_t f2 = s_msg[4]; /* bit0 alarm, bit1 siren, bit3 memory, bit4 tamper */
+    const uint8_t f3 = s_msg[5]; /* bit2 stay, bit3 chime, bit4 entry, bit6/7 exit */
+    const uint8_t user = s_msg[7];
+    const uint8_t f5 = s_msg[8]; /* bit0 bypass, bit2 ready, bit4 pin accepted, bit7 tone */
+
+    const bool armed = f1 & 0x40;
+    const bool alarm = f2 & 0x01;
+    const bool stay = f3 & 0x04;
+    const bool entry = f3 & 0x10;
+    const bool exit_delay = f3 & 0xc0;
+
+    /* The acceptance beep and the "valid PIN accepted" flag both mean the panel
+     * is mid-transition, so its armed bit cannot be trusted this instant. */
+    const bool stable = (f5 & 0x90) == 0;
+
+    s_r2arm = (f5 & 0x04) != 0;
+    s_currentstate = armed ? (stay ? TGT_STAY : TGT_AWAY) : TGT_OFF;
+
+    if (stable) {
+        s_target = s_currentstate;
+        if (s_first_status) {
+            /* Adopt whatever the panel is doing rather than fighting it. */
+            s_new_target = s_currentstate;
+            s_first_status = false;
+        }
+        if (s_acked_target >= 0) {
+            s_new_target = s_currentstate;
+            s_acked_target = ACK_STABLE;
+        }
+    } else if (s_acked_target == ACK_STABLE) {
+        /* Someone armed or disarmed at a physical keypad. Track it so the send
+         * task does not immediately undo it with a stale target. */
+        s_acked_target = s_new_target;
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_status.armed = armed;
+    s_status.stay = stay;
+    s_status.alarm = alarm;
+    s_status.siren = (f2 & 0x02) != 0;
+    s_status.alarm_memory = (f2 & 0x08) != 0;
+    s_status.tamper = (f2 & 0x10) != 0;
+    s_status.fire = (f1 & 0x02) != 0;
+    s_status.instant = (f1 & 0x80) != 0;
+    s_status.chime = (f3 & 0x08) != 0;
+    s_status.entry_delay = entry;
+    s_status.exit_delay = exit_delay;
+    s_status.ready_to_arm = s_r2arm;
+    s_status.bypass_active = (f5 & 0x01) != 0;
+    s_status.last_user = user;
+
+    if (alarm) {
+        s_status.state = NX8_ARM_TRIGGERED;
+    } else if (armed && entry) {
+        s_status.state = NX8_ARM_PENDING;
+    } else if (exit_delay) {
+        s_status.state = NX8_ARM_ARMING;
+    } else if (armed) {
+        s_status.state = stay ? NX8_ARM_ARMED_STAY : NX8_ARM_ARMED_AWAY;
+    } else {
+        s_status.state = NX8_ARM_DISARMED;
+    }
+    xSemaphoreGive(s_mutex);
+
+    publish();
+}
+
+/** Read a zone bitmap out of the six payload bytes of a status message. */
+static uint64_t zone_bitmap(void) {
+    uint64_t bits = 0;
+    for (int z = 0; z < s_cfg.zone_count; z++) {
+        if (s_msg[2 + z / 8] & (1u << (z % 8))) bits |= (uint64_t)1 << z;
+    }
+    return bits;
+}
+
+/** Triggered zones, message 0x04. */
+static void parse_zones(void) {
+    uint64_t bits = zone_bitmap();
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_cfg.zone_hold_ms);
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    for (int z = 0; z < s_cfg.zone_count; z++) {
+        if (bits & ((uint64_t)1 << z)) {
+            /* The panel reports the trip, not the duration, so hold the zone
+             * open for a while and let each fresh report extend it. */
+            s_zone_deadline[z] = deadline;
+            s_status.zones_open |= (uint64_t)1 << z;
+        }
+    }
+    xSemaphoreGive(s_mutex);
+
+    publish();
+}
+
+/** Bypassed zones, message 0x07. Reported as-is, with no hold time. */
+static void parse_bypass(void) {
+    uint64_t bits = zone_bitmap();
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_status.zones_bypassed = bits;
+    xSemaphoreGive(s_mutex);
+
+    publish();
+}
+
+static void expire_zones(void) {
+    TickType_t now = xTaskGetTickCount();
+    bool any = false;
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    for (int z = 0; z < s_cfg.zone_count; z++) {
+        if ((s_status.zones_open & ((uint64_t)1 << z)) &&
+            (int32_t)(now - s_zone_deadline[z]) >= 0) {
+            s_status.zones_open &= ~((uint64_t)1 << z);
+            any = true;
+        }
+    }
+    xSemaphoreGive(s_mutex);
+
+    if (any) publish();
+}
+
+/* ----------------------------------------------------------- receive task */
+
+/**
+ * Pull the next symbol, honouring a one-symbol pushback so a message that ends
+ * early can hand the next message's start symbol back to the top-level loop.
+ */
+static bool next_symbol(uint16_t *out, TickType_t timeout) {
+    if (s_have_pushback) {
+        *out = s_pushback;
+        s_have_pushback = false;
+        return true;
+    }
+    return nx8_bus_read(out, timeout) == ESP_OK;
+}
+
+/**
+ * Read payload bytes into s_msg[from..to).  A symbol with the ninth bit set is
+ * the start of a new message, which means we lost sync: push it back and let
+ * the caller abandon this one instead of eating into the next.
+ */
+static bool read_payload(int from, int to) {
+    for (int i = from; i < to; i++) {
+        uint16_t sym;
+        if (!next_symbol(&sym, pdMS_TO_TICKS(500))) return false;
+        if (sym & 0x100) {
+            s_pushback = sym;
+            s_have_pushback = true;
+            return false;
+        }
+        s_msg[i] = (uint8_t)sym;
+    }
+    return true;
+}
+
+/** Read the two trailing CRC bytes and verify them over s_msg[0..len). */
+static bool crc_ok(int len) {
+    if (!read_payload(len, len + 2)) return false;
+    uint16_t crc = nx8_bus_crc(s_msg, len);
+    return s_msg[len] == (crc & 0xff) && s_msg[len + 1] == (crc >> 8);
+}
+
+static void handle_status_message(void) {
+    switch (s_msg[1]) {
+        case 0x04: /* triggered zones */
+            if (read_payload(2, 8) && crc_ok(8)) parse_zones();
+            break;
+        case 0x07: /* bypassed zones */
+            if (read_payload(2, 8) && crc_ok(8)) parse_bypass();
+            break;
+        case 0x18: /* partition status */
+            if (!read_payload(2, 10)) break;
+            if (s_msg[2] == 0) {
+                if (crc_ok(10)) parse_partition();
+            } else {
+                read_payload(10, 12); /* another partition; drop its CRC */
+            }
+            break;
+        case 0x01:
+            if (read_payload(2, 12)) crc_ok(12);
+            break;
+        case 0x00: case 0x02: case 0x03: case 0x05: case 0x06:
+        case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c:
+            if (read_payload(2, 8)) crc_ok(8);
+            break;
+        default:
+            /* Unknown length: nothing to do but wait for the next start symbol. */
+            break;
+    }
+
+    /* Address zero is the panel's own broadcast slot; the bus is quiet right
+     * after it, which is when a keypad may speak. */
+    if (s_msg[0] == 0x00) xSemaphoreGive(s_send_ok);
+}
+
+static void handle_message_for_us(void) {
+    switch (s_msg[1]) {
+        case 0x10: /* supervision poll -- an unanswered one trips the panel's service LED */
+            if (crc_ok(2)) nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
+            break;
+        case 0x40: /* our last command was accepted */
+            if (crc_ok(2)) xSemaphoreGive(s_acked);
+            break;
+        case 0x70: /* PIN echo */
+            if (read_payload(2, 8) && crc_ok(8)) nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
+            break;
+        default:
+            break;
+    }
+}
+
+static void mark_bus(bool ok) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool changed = s_status.bus_ok != ok;
+    s_status.bus_ok = ok;
+    xSemaphoreGive(s_mutex);
+    if (changed) publish();
+}
+
+static void nx8_receive_task(void *arg) {
+    int64_t last_message_us = esp_timer_get_time();
+
+    for (;;) {
+        uint16_t sym;
+
+        /* A short timeout keeps zone hold times and the bus watchdog ticking
+         * even when the panel goes quiet. */
+        if (!next_symbol(&sym, pdMS_TO_TICKS(250))) {
+            expire_zones();
+            if (esp_timer_get_time() - last_message_us > 10 * 1000 * 1000) mark_bus(false);
+            continue;
+        }
+
+        /* Only a symbol with the ninth bit set starts a message. */
+        if (!(sym & 0x100)) continue;
+
+        /* The send task may only transmit in the window right after a status
+         * broadcast, so close that window as soon as the bus is busy again. */
+        xSemaphoreTake(s_send_ok, 0);
+
+        s_msg[0] = (uint8_t)(sym & 0xff);
+        if (!next_symbol(&sym, pdMS_TO_TICKS(500))) continue;
+        if (sym & 0x100) {
+            s_pushback = sym;
+            s_have_pushback = true;
+            continue;
+        }
+        s_msg[1] = (uint8_t)sym;
+
+        last_message_us = esp_timer_get_time();
+        mark_bus(true);
+
+        if (s_msg[0] <= 0x07) {
+            handle_status_message();
+        } else if (s_msg[0] == s_cfg.keypad_addr) {
+            handle_message_for_us();
+        }
+
+        expire_zones();
+    }
+}
+
+/* -------------------------------------------------------------- send task */
+
+static void nx8_send_task(void *arg) {
+    for (;;) {
+        if (xSemaphoreTake(s_send_ok, portMAX_DELAY) != pdTRUE) continue;
+
+        int want = s_new_target;
+        if (want == s_target || want == s_acked_target) continue;
+
+        if (want == TGT_OFF) {
+            /* Critical: the disarm message is "code + off". Sending it while
+             * already disarmed arms the panel instead. */
+            if (s_currentstate == TGT_OFF) {
+                s_new_target = TGT_OFF;
+                continue;
+            }
+            if (!s_code_set) continue;
+#if NX8_REQUIRE_READY_TO_DISARM
+            if (!s_r2arm) continue;
+#endif
+        } else if (!s_r2arm) {
+            continue;
+        }
+
+        s_acked_target = ACK_SENT;
+        switch (want) {
+            case TGT_AWAY: nx8_bus_send(s_cmd_away, sizeof(s_cmd_away)); break;
+            case TGT_STAY: nx8_bus_send(s_cmd_stay, sizeof(s_cmd_stay)); break;
+            case TGT_OFF:  nx8_bus_send(s_cmd_off, sizeof(s_cmd_off)); break;
+            default: continue;
+        }
+
+        if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(150)) == pdTRUE) {
+            s_acked_target = want;
+        } else {
+            /* Leave the target marked as sent. If the command did land, the
+             * next partition status clears it; if it did not, the target still
+             * differs from s_acked_target and the next bus slot retries. */
+            ESP_LOGW(TAG, "no acknowledgement for target %d", want);
+        }
+    }
+}
+
+/* ------------------------------------------------------------- public API */
+
+static esp_err_t request_target(int target) {
+    ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "panel not initialised");
+
+    /* Only ever move between disarmed and an armed mode, never between two
+     * armed modes -- the panel will not accept that without a disarm first. */
+    if (target != TGT_OFF && s_currentstate != TGT_OFF) return ESP_ERR_INVALID_STATE;
+    if (target == TGT_OFF && s_currentstate == TGT_OFF) return ESP_ERR_INVALID_STATE;
+    if (target == TGT_OFF && !s_code_set) return ESP_ERR_NOT_ALLOWED;
+    if (target != TGT_OFF && !s_r2arm) return ESP_ERR_NOT_FINISHED;
+
+    s_new_target = target;
+    return ESP_OK;
+}
+
+esp_err_t nx8_panel_arm_away(void) { return request_target(TGT_AWAY); }
+esp_err_t nx8_panel_arm_stay(void) { return request_target(TGT_STAY); }
+esp_err_t nx8_panel_disarm(void) { return request_target(TGT_OFF); }
+
+esp_err_t nx8_panel_set_code(const char *code) {
+    size_t len = code ? strlen(code) : 0;
+
+    if (len == 0) {
+        s_cmd_off[5] = s_cmd_off[6] = s_cmd_off[7] = 0;
+        s_code_set = false;
+        publish();
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_FALSE(len == 4 || len == 6, ESP_ERR_INVALID_ARG, TAG, "code must be 4 or 6 digits");
+    for (size_t i = 0; i < len; i++) {
+        ESP_RETURN_ON_FALSE(code[i] >= '0' && code[i] <= '9', ESP_ERR_INVALID_ARG, TAG, "code must be digits");
+    }
+
+    /* Two digits per byte, first digit in the low nibble. */
+    s_cmd_off[5] = (uint8_t)((code[0] - '0') | ((code[1] - '0') << 4));
+    s_cmd_off[6] = (uint8_t)((code[2] - '0') | ((code[3] - '0') << 4));
+    if (len == 6) {
+        /* Inferred from the spare trailing byte of the four-digit message and
+         * not verified against a six-digit panel. */
+        s_cmd_off[7] = (uint8_t)((code[4] - '0') | ((code[5] - '0') << 4));
+        ESP_LOGW(TAG, "six-digit code packing is untested on hardware");
+    } else {
+        s_cmd_off[7] = 0;
+    }
+    s_code_set = true;
+    publish();
+    return ESP_OK;
+}
+
+bool nx8_panel_has_code(void) { return s_code_set; }
+
+esp_err_t nx8_panel_add_observer(nx8_panel_observer_t cb, void *ctx) {
+    ESP_RETURN_ON_FALSE(cb, ESP_ERR_INVALID_ARG, TAG, "no callback");
+    ESP_RETURN_ON_FALSE(s_observer_count < NX8_MAX_OBSERVERS, ESP_ERR_NO_MEM, TAG, "too many observers");
+    s_observers[s_observer_count++] = (observer_t){.cb = cb, .ctx = ctx};
+    return ESP_OK;
+}
+
+void nx8_panel_get_status(nx8_panel_status_t *out_status) {
+    if (!out_status) return;
+    if (!s_mutex) {
+        memset(out_status, 0, sizeof(*out_status));
+        return;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    *out_status = s_status;
+    xSemaphoreGive(s_mutex);
+}
+
+uint8_t nx8_panel_zone_count(void) { return s_cfg.zone_count; }
+
+const char *nx8_arm_state_name(nx8_arm_state_t state) {
+    switch (state) {
+        case NX8_ARM_DISARMED:   return "Disarmed";
+        case NX8_ARM_ARMING:     return "Arming";
+        case NX8_ARM_PENDING:    return "Entry Delay";
+        case NX8_ARM_ARMED_AWAY: return "Armed Away";
+        case NX8_ARM_ARMED_STAY: return "Armed Stay";
+        case NX8_ARM_TRIGGERED:  return "ALARM";
+        default:                 return "Unknown";
+    }
+}
+
+const char *nx8_arm_state_ha(nx8_arm_state_t state) {
+    switch (state) {
+        case NX8_ARM_DISARMED:   return "disarmed";
+        case NX8_ARM_ARMING:     return "arming";
+        case NX8_ARM_PENDING:    return "pending";
+        case NX8_ARM_ARMED_AWAY: return "armed_away";
+        case NX8_ARM_ARMED_STAY: return "armed_home";
+        case NX8_ARM_TRIGGERED:  return "triggered";
+        default:                 return "unavailable";
+    }
+}
+
+esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
+    ESP_RETURN_ON_FALSE(config, ESP_ERR_INVALID_ARG, TAG, "no config");
+    ESP_RETURN_ON_FALSE(!s_ready, ESP_ERR_INVALID_STATE, TAG, "already initialised");
+    ESP_RETURN_ON_FALSE(config->zone_count >= 1 && config->zone_count <= NX8_MAX_ZONES,
+                        ESP_ERR_INVALID_ARG, TAG, "zone_count must be 1..%d", NX8_MAX_ZONES);
+
+    s_cfg = *config;
+
+    s_cmd_stay[2] = s_cmd_away[2] = s_cmd_off[2] = s_cfg.keypad_addr;
+
+    s_mutex = xSemaphoreCreateMutex();
+    s_send_ok = xSemaphoreCreateBinary();
+    s_acked = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(s_mutex && s_send_ok && s_acked, ESP_ERR_NO_MEM, TAG, "no memory");
+
+    memset(&s_status, 0, sizeof(s_status));
+    memset(&s_last_notified, 0, sizeof(s_last_notified));
+    s_status.state = NX8_ARM_UNKNOWN;
+    s_last_notified.state = NX8_ARM_UNKNOWN;
+
+    ESP_RETURN_ON_ERROR(nx8_bus_init(&s_cfg.bus), TAG, "bus init");
+
+    s_ready = true;
+
+    /* Lowest of the three: observers may block on the LVGL lock or on MQTT. */
+    xTaskCreate(nx8_notify_task, "nx8_notify", 4096, NULL, 4, &s_notify_task);
+    xTaskCreate(nx8_receive_task, "nx8_rx", 4096, NULL, 6, NULL);
+    /* Below the receive task: a poll we fail to answer is worse than a command
+     * that waits one more bus slot. */
+    xTaskCreate(nx8_send_task, "nx8_tx", 3072, NULL, 5, NULL);
+
+    ESP_LOGI(TAG, "panel up: keypad address 0x%02x, %d zones", s_cfg.keypad_addr, s_cfg.zone_count);
+    return ESP_OK;
+}
+
+const char *nx8_panel_error_text(esp_err_t err) {
+    switch (err) {
+        case ESP_OK:                 return "OK";
+        case ESP_ERR_INVALID_STATE:  return "Disarm first";
+        case ESP_ERR_NOT_FINISHED:   return "Not ready to arm";
+        case ESP_ERR_NOT_ALLOWED:    return "No code stored";
+        default:                     return esp_err_to_name(err);
+    }
+}

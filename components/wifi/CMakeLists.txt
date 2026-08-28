@@ -1,0 +1,11 @@
+idf_component_register(
+        SRCS
+          "wifi.c"
+        INCLUDE_DIRS
+          "include"
+        REQUIRES
+          storage
+          esp_wifi
+          esp_timer
+          lvgl
+)

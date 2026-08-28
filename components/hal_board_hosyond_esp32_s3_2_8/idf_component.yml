@@ -1,0 +1,4 @@
+dependencies:
+  espressif/esp_lcd_ili9341: "^2.0.2"
+  cfscn/esp_lcd_touch_ft6x36: "^1.0.8"
+  espressif/esp_lcd_touch_ft5x06: "^1.1.0"

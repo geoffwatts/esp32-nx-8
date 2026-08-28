@@ -1,0 +1,12 @@
+idf_component_register(
+        SRCS
+          "ha_mqtt.c"
+        INCLUDE_DIRS
+          "include"
+        REQUIRES
+          mqtt
+          json
+          nx8_panel
+          esp_app_format
+          esp_hw_support
+)

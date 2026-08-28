@@ -1,0 +1,56 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+/*
+ * NVS namespace "config". Keys stored:
+ *   ssid, pass          Wi-Fi credentials
+ *   mqtt_uri            broker URI, e.g. mqtt://192.168.1.10:1883
+ *   mqtt_user, mqtt_pw  broker credentials, may be absent
+ *   alarm_code          NetworX user code used to disarm
+ *
+ * The alarm code is stored in plain NVS. Anyone who can read the flash can
+ * read it, so give this device its own low-privilege user code on the panel
+ * rather than the master code.
+ */
+
+#define SETTINGS_SSID_LEN 33
+#define SETTINGS_PASS_LEN 65
+#define SETTINGS_MQTT_URI_LEN 128
+#define SETTINGS_MQTT_USER_LEN 64
+#define SETTINGS_MQTT_PASS_LEN 64
+#define SETTINGS_CODE_LEN 8
+
+void settings_init(void);
+
+void settings_wipe(void);
+
+bool settings_have_wifi(void);
+
+bool settings_load_wifi(char *ssid, char *pass);
+
+void settings_save_wifi(const char *ssid, const char *pass);
+
+/** @brief True once a broker URI has been stored. */
+bool settings_have_mqtt(void);
+
+/**
+ * @brief Load the broker settings.
+ * @param uri  buffer of SETTINGS_MQTT_URI_LEN
+ * @param user buffer of SETTINGS_MQTT_USER_LEN; set to "" when unset
+ * @param pass buffer of SETTINGS_MQTT_PASS_LEN; set to "" when unset
+ */
+bool settings_load_mqtt(char *uri, char *user, char *pass);
+
+void settings_save_mqtt(const char *uri, const char *user, const char *pass);
+
+/** @brief True once an alarm code has been stored. */
+bool settings_have_code(void);
+
+/** @brief Load the alarm code into a buffer of SETTINGS_CODE_LEN. */
+bool settings_load_code(char *code);
+
+void settings_save_code(const char *code);
+
+void settings_clear_code(void);

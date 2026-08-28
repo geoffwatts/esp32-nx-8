@@ -1,0 +1,181 @@
+# esp32-nx-8
+
+Turns an ESP32 touchscreen into a keypad for a NetworX (Caddx / Interlogix)
+NX-4 / NX-6 / NX-8 alarm panel, and exports the panel to Home Assistant over
+MQTT.
+
+The device enrols on the panel's keypad bus as an ordinary keypad, so it sees
+arming state and zone trips the same way a wall keypad does, and can arm and
+disarm by emulating button presses. Nothing is required on the panel beyond
+enrolling the new keypad.
+
+This is an ESP-IDF port of HomeAccessoryKid's
+[NX-8-alarm](https://github.com/HomeACcessoryKid/NX-8-alarm) firmware, which
+runs on an ESP8266 and exports over HomeKit. The bus protocol handling is a
+direct port; the transport and the UI are new.
+
+## Hardware
+
+Two boards are supported. `hosyond_esp32_s3_2_8` is the primary target.
+
+| | ESP32-S3 2.8" | ESP32 2.8" ("CYD", ESP32-2432S028R) |
+|---|---|---|
+| env | `hosyond_esp32_s3_2_8` | `hosyond_esp32_2_8` |
+| bus RX | GPIO3 | GPIO35 (input only, header P3) |
+| bus TX | GPIO2 | GPIO22 (header CN1) |
+
+Pins are defined in `components/hal_board_*/include/hardware.h` alongside the
+keypad address and zone count.
+
+### Bus interface
+
+The data line is open collector: it idles at the bus rail (~13.6 V) through a
+pull-up in the panel, and whichever device is talking pulls it low. Anything
+that can sink the line and otherwise leave it alone will do.
+
+**BSS138 level shifter (default).** One channel of the usual bidirectional
+MOSFET shifter is already an open-drain buffer in both directions, which is
+exactly what the bus wants:
+
+```
+LV  side                          HV side
+  GND -> ESP32 GND                  GND -> panel COM
+  LV  -> ESP32 3.3V                 HV  -> panel POS  (~13.6 V)
+  LV1 -> NX8_BUS_RX *and*           HV1 -> panel DATA
+         NX8_BUS_TX
+```
+
+The two GND pins are one net on every BSS138 breakout I know of, which is what
+bonds the ESP32's ground to the panel's. Check continuity between them before
+relying on it — without that bond nothing on the bus is referenced correctly.
+Leave the unused HV2-HV4 / LV2-LV4 channels unconnected.
+
+Releasing LV lets the panel's pull-up take the line high; pulling LV low sinks
+it. One channel therefore handles transmit and receive, and both ESP pins go to
+the same LV node. The TX pin is configured **open drain** — driving it high
+would forward-bias the MOSFET's body diode straight into the bus.
+
+Notes for this wiring:
+
+- LV must be tied to 3.3 V. It is the gate reference, not just a pull-up rail.
+- The module's 10k HV pull-up ends up across the data line. That is an extra
+  1.4 mA for whoever is pulling low — fine on a normal bus, but lift that
+  resistor if you are already loading a long run with several keypads.
+- A 1k resistor in series with each ESP pin is cheap insurance: if the MOSFET
+  ever fails drain-to-source, it limits the bus rail into the pin's clamp diode
+  to something survivable. At 4000 baud it costs nothing.
+
+**4512 bus driver.** HomeAccessoryKid's original schematic
+(`NX-8-alarm/NX8-to-ESP8266-schema.png`): a 4512 at a fixed address with its
+address pin grounded, inhibit (15) driven from the TX pin through a 180k base
+resistor into an NPN with a 10k collector to the 12 V bus, and Z-output (14) on
+the data line — so a **high** on the TX pin pulls the bus low. RX comes from a
+33k/10k divider. To use it, set in `hardware.h`:
+
+```c
+#define NX8_BUS_TX_OPEN_DRAIN (false)
+#define NX8_BUS_TX_INVERTED   (true)
+```
+
+**Receive only** works with just the 33k/10k divider: you get state and zones,
+but arming and disarming are unavailable, and the panel will flag a missing
+module once enrolled.
+
+### Enrolling on the panel
+
+1. Watch the serial log with `nx8_bus`/`nx8_panel` at debug level and note which
+   keypad addresses the panel already polls. Each poll looks like `1c0 10 ...`,
+   where `c0` is the address. Addresses go up in steps of 8.
+2. Pick a free one and set `NX8_KEYPAD_ADDR` (default `0xd8`).
+3. Enter and exit the panel's program mode. Enrolment takes about 12 seconds,
+   during which the panel pings every address and records what answers.
+
+If the device is later unplugged, the panel reports "expander troubled" and may
+sound the keypads. Program location 39, option 8 disables that sounder; the
+service LED still lights.
+
+## Build and flash
+
+```
+pio run -e hosyond_esp32_s3_2_8            # compile
+pio run -t upload -e hosyond_esp32_s3_2_8  # flash
+pio device monitor -b 115200               # serial console
+```
+
+## First run
+
+The touchscreen walks through setup:
+
+1. **Wi-Fi** — pick a network and enter the password.
+2. **Broker** — the MQTT broker URI (`mqtt://host:1883`) and optional
+   credentials.
+3. **Alarm code** — a four or six digit NetworX user code.
+
+The keypad bus starts before the network, so the panel keeps working — and
+keeps answering supervision polls — with no Wi-Fi and no broker configured.
+
+### About the stored code
+
+The NetworX bus requires the user code inside the disarm message, so a code has
+to be stored for either the touchscreen or Home Assistant to disarm. It lives in
+plain NVS: anyone who can read the flash can read it. **Give this device its own
+low-privilege user code on the panel rather than the master code**, so it can be
+changed or revoked without touching anything else. Arming needs no code.
+
+Settings → Alarm code → Forget clears it. Arming still works; disarming then has
+to happen at a physical keypad.
+
+## Home Assistant
+
+Entities are created automatically through MQTT discovery — no YAML. Under one
+device named *NX-8 Alarm*:
+
+| Entity | Notes |
+|---|---|
+| `alarm_control_panel` | `armed_home`, `armed_away`, `arming`, `pending`, `triggered`, `disarmed`. Accepts `ARM_HOME`, `ARM_AWAY`, `DISARM`. Raw panel flags are exposed as attributes. |
+| `binary_sensor` × zones | One per zone, device class `motion` |
+| `binary_sensor` Ready to Arm | |
+| `binary_sensor` Fire | device class `smoke` |
+| `binary_sensor` Tamper | device class `tamper` |
+| `binary_sensor` Keypad Bus | device class `connectivity`; off when the panel goes quiet |
+| `sensor` Last User | user number of the last person to operate the panel |
+
+Topics live under `nx8/<node_id>/`, where `node_id` defaults to `nx8_<last 3
+MAC bytes>`. A retained last will on `nx8/<node_id>/status` marks everything
+unavailable if the device drops off the network.
+
+The panel reports a zone *trip*, not how long the zone stayed open, so a
+triggered zone is held on for `zone_hold_ms` (60 s by default) and each fresh
+report extends it. Change it via `NX8_PANEL_DEFAULT_CONFIG` in
+`components/nx8_panel/include/nx8_panel/nx8_panel.h`.
+
+## Layout
+
+| Component | |
+|---|---|
+| `nx8_bus` | RMT-based 9-bit half-duplex bus driver, 4000 baud |
+| `nx8_panel` | Message parsing, arming handshake, status model |
+| `ha_mqtt` | MQTT discovery, state publishing, command handling |
+| `ui` | LVGL screens and the screen router |
+| `wifi`, `storage` | Association and NVS-backed settings |
+| `hal_api`, `hal_common`, `hal_board_*` | Display and touch bring-up |
+
+## Deviations from the reference firmware
+
+- **Timing.** The ESP8266 original bit-bangs the bus from a GPIO interrupt.
+  Here the RMT peripheral generates and captures the waveform, so Wi-Fi and
+  LVGL interrupt load cannot skew it.
+- **Disarming while not ready.** The original only transmits while the panel
+  reports "ready to arm", which also blocks disarming whenever a zone is open —
+  including during the entry delay, when a remote disarm is most useful.
+  Arming still requires it. Set `NX8_REQUIRE_READY_TO_DISARM` to 1 in
+  `components/nx8_panel/nx8_panel.c` to restore the original behaviour.
+- **Resynchronisation.** A message that ends early no longer eats into the next
+  one; a symbol with the ninth bit set always restarts the parser.
+- **Six-digit codes.** Packed into the spare trailing byte of the disarm
+  message. This is inferred from the message layout and has not been verified
+  against a panel configured for six-digit codes. Four-digit codes are what the
+  original supported and what is known to work.
+- **Zones beyond the first eight.** The status message carries six payload
+  bytes, and zones are read as a bitmap across them. Only the first byte is
+  confirmed against hardware; raise `NX8_ZONE_COUNT` at your own risk.

@@ -1,0 +1,9 @@
+idf_component_register(
+        SRCS
+          "nx8_panel.c"
+        INCLUDE_DIRS
+          "include"
+        REQUIRES
+          nx8_bus
+          esp_timer
+)

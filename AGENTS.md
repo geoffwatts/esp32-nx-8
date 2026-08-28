@@ -1,0 +1,36 @@
+# Repository Guidelines
+
+## Project Structure & Modules
+- `main/`: entrypoint (`app_main`) wires HAL bring-up, LVGL registration, the keypad bus, navigation, and service startup.
+- `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins, keypad address and zone count live in each board's `include/hardware.h`.
+- Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT).
+- Application modules: `components/ui` (LVGL screens + `ui_nav` router), `components/wifi`, `components/storage`; public headers sit in each module's `include/` subdir.
+- `NX-8-alarm/` is the upstream ESP8266 reference firmware, kept as documentation for the bus protocol and wiring. It is not built.
+- `include/` for project-wide headers, `lib/` or `managed_components/` for vendor deps, and `test/` for PlatformIO-based tests.
+
+## Build, Flash, Monitor
+- `pio run -e hosyond_esp32_2_8` (or `hosyond_esp32_s3_2_8`): compile for the selected board.
+- `pio run -t upload -e <env>`: flash the built firmware.
+- `pio device monitor -b 115200`: attach to the serial console; match `monitor_speed` if changed.
+- `pio run -t clean`: clear build outputs when switching boards or troubleshooting cache issues.
+
+## Coding Style & Naming
+- C with ESP-IDF/LVGL: 4-space indent, braces on the same line, prefer `static` for internal helpers.
+- Use snake_case for functions/vars (`wifi_manager_connect_saved`), MACRO_UPPER for constants, and stable log tags (e.g., `static const char *TAG`).
+- Prefix public APIs with the module (`hal_`, `ui_`, `wifi_`, `settings_`, `nx8_`, `ha_`) and place headers in `components/<module>/include`.
+- Favor `ESP_ERROR_CHECK`, return `esp_err_t` for failures, and keep LVGL calls on the LVGL task/port where applicable. `ui_nav` takes `lvgl_port_lock()` for you; anything else touching widgets from another task must take it too.
+- Never block the `nx8_rx`/`nx8_tx` tasks on the network or the LVGL lock: an unanswered supervision poll trips the panel's service LED. Status observers run on `nx8_notify` for exactly this reason.
+
+## Testing Guidelines
+- PlatformIO Unity tests live under `test/` (e.g., `test_wifi.c`); keep tests hardware-aware and guard board-specific assumptions.
+- Run `pio test -e <env>`; add verbose flags when debugging serial output.
+- Prefer deterministic checks over long delays; stub drivers where possible to isolate logic from hardware timing.
+
+## Commit & Pull Request Guidelines
+- Commits: short, imperative subjects with optional scope (`HAL:`, `Components:`) as seen in history.
+- PRs: include the target board/env, summary of changes, reproduction/flash steps, and links to issues. Attach serial logs or UI screenshots for user-facing changes and note which tests ran.
+
+## Configuration & Security Notes
+- Board defaults live in `components/hal_board_*/sdkconfig.defaults`; avoid cross-polluting settings between boards. The two boards do not share warning flags -- build both before pushing.
+- NVS stores Wi-Fi credentials, the MQTT broker settings and the NetworX user code via `storage/settings`; never hardcode secrets and document any new stored keys in the settings API and UI flows.
+- The alarm code is stored unencrypted. Treat it as low-privilege by convention (see README) and never log it.

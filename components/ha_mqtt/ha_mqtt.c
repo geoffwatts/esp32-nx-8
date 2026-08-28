@@ -1,0 +1,428 @@
+#include "ha_mqtt/ha_mqtt.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_app_desc.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mqtt_client.h"
+#include "nx8_panel/nx8_panel.h"
+
+static const char *TAG = "ha_mqtt";
+
+#define TOPIC_MAX 160
+
+/* The part after <prefix>/<node_id>/, e.g. "alarm/state" or "zone/12". Bounded
+ * so the assembled topic provably fits in TOPIC_MAX. */
+#define TOPIC_TAIL_MAX 48
+
+/* Longest object_id we build, e.g. "last_user" or "zone_48". */
+#define OBJECT_ID_MAX 24
+
+static ha_mqtt_config_t s_cfg;
+static esp_mqtt_client_handle_t s_client;
+static TaskHandle_t s_pub_task;
+static SemaphoreHandle_t s_lock;
+
+static volatile bool s_connected;
+static bool s_initialised; /*!< lock, publisher task and observer are one-time */
+
+/* Set by the panel observer, drained by the publisher task. */
+static nx8_panel_status_t s_pending;
+static nx8_panel_status_t s_published;
+static bool s_have_published;
+
+/* Scratch buffers, only ever touched by the publisher task. */
+static char s_topic[TOPIC_MAX];
+static char s_topic2[TOPIC_MAX];
+
+/* ------------------------------------------------------------------ utils */
+
+static void topic(char *out, size_t len, const char *fmt, ...) {
+    char tail[TOPIC_TAIL_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tail, sizeof(tail), fmt, ap);
+    va_end(ap);
+    snprintf(out, len, "%s/%s/%s", s_cfg.prefix, s_cfg.node_id, tail);
+}
+
+static void pub(const char *t, const char *payload, bool retain) {
+    if (!s_client) return;
+    /* Enqueue rather than publish: this runs on our own task, but the broker
+     * may still be slow and there is no reason to wait on it. */
+    esp_mqtt_client_enqueue(s_client, t, payload, 0, 0, retain, true);
+}
+
+static void pub_bool(const char *t, bool value) { pub(t, value ? "ON" : "OFF", true); }
+
+static cJSON *device_json(void) {
+    const esp_app_desc_t *app = esp_app_get_description();
+    cJSON *dev = cJSON_CreateObject();
+    cJSON *ids = cJSON_CreateArray();
+
+    cJSON_AddItemToArray(ids, cJSON_CreateString(s_cfg.node_id));
+    cJSON_AddItemToObject(dev, "ids", ids);
+    cJSON_AddStringToObject(dev, "name", s_cfg.device_name);
+    cJSON_AddStringToObject(dev, "mf", "Caddx / Interlogix");
+    cJSON_AddStringToObject(dev, "mdl", "NetworX NX-8");
+    cJSON_AddStringToObject(dev, "sw", app ? app->version : "unknown");
+    return dev;
+}
+
+/** Fields every entity shares: availability, device, and a stable unique id. */
+static cJSON *entity_json(const char *object_id, const char *name, const char *state_topic) {
+    char uniq[sizeof(s_cfg.node_id) + OBJECT_ID_MAX + 1];
+    char avail[TOPIC_MAX];
+
+    cJSON *root = cJSON_CreateObject();
+    snprintf(uniq, sizeof(uniq), "%s_%s", s_cfg.node_id, object_id);
+    topic(avail, sizeof(avail), "status");
+
+    if (name) {
+        cJSON_AddStringToObject(root, "name", name);
+    } else {
+        /* A null name makes this the device's primary entity in HA. */
+        cJSON_AddNullToObject(root, "name");
+    }
+    cJSON_AddStringToObject(root, "uniq_id", uniq);
+    cJSON_AddStringToObject(root, "stat_t", state_topic);
+    cJSON_AddStringToObject(root, "avty_t", avail);
+    cJSON_AddItemToObject(root, "dev", device_json());
+    return root;
+}
+
+static void publish_discovery_doc(const char *component, const char *object_id, cJSON *doc) {
+    char disc[TOPIC_MAX];
+    char *payload = cJSON_PrintUnformatted(doc);
+
+    snprintf(disc, sizeof(disc), "%s/%s/%s/%s/config",
+             s_cfg.discovery, component, s_cfg.node_id, object_id);
+    if (payload) {
+        pub(disc, payload, true);
+        cJSON_free(payload);
+    }
+    cJSON_Delete(doc);
+}
+
+static void publish_binary_sensor(const char *object_id, const char *name,
+                                  const char *state_topic, const char *device_class) {
+    cJSON *doc = entity_json(object_id, name, state_topic);
+    if (device_class) cJSON_AddStringToObject(doc, "dev_cla", device_class);
+    publish_discovery_doc("binary_sensor", object_id, doc);
+}
+
+/* -------------------------------------------------------------- discovery */
+
+static void publish_discovery(void) {
+    char state[TOPIC_MAX], cmd[TOPIC_MAX], attr[TOPIC_MAX];
+    char object_id[OBJECT_ID_MAX], name[32];
+
+    /* The alarm panel itself. */
+    topic(state, sizeof(state), "alarm/state");
+    topic(cmd, sizeof(cmd), "alarm/set");
+    topic(attr, sizeof(attr), "alarm/attributes");
+
+    cJSON *doc = entity_json("alarm", NULL, state);
+    cJSON_AddStringToObject(doc, "cmd_t", cmd);
+    cJSON_AddStringToObject(doc, "json_attr_t", attr);
+    cJSON_AddBoolToObject(doc, "code_arm_required", false);
+    cJSON_AddBoolToObject(doc, "code_disarm_required", false);
+    cJSON *features = cJSON_CreateArray();
+    cJSON_AddItemToArray(features, cJSON_CreateString("arm_home"));
+    cJSON_AddItemToArray(features, cJSON_CreateString("arm_away"));
+    cJSON_AddItemToObject(doc, "supported_features", features);
+    publish_discovery_doc("alarm_control_panel", "alarm", doc);
+
+    /* One motion sensor per zone, matching how the reference firmware exposed
+     * them: the panel reports a trip, and nx8_panel holds it open for a while. */
+    for (int z = 1; z <= nx8_panel_zone_count(); z++) {
+        snprintf(object_id, sizeof(object_id), "zone_%d", z);
+        snprintf(name, sizeof(name), "Zone %d", z);
+        topic(state, sizeof(state), "zone/%d", z);
+        publish_binary_sensor(object_id, name, state, "motion");
+    }
+
+    topic(state, sizeof(state), "ready");
+    publish_binary_sensor("ready", "Ready to Arm", state, NULL);
+
+    topic(state, sizeof(state), "fire");
+    publish_binary_sensor("fire", "Fire", state, "smoke");
+
+    topic(state, sizeof(state), "tamper");
+    publish_binary_sensor("tamper", "Tamper", state, "tamper");
+
+    topic(state, sizeof(state), "bus");
+    publish_binary_sensor("bus", "Keypad Bus", state, "connectivity");
+
+    topic(state, sizeof(state), "last_user");
+    doc = entity_json("last_user", "Last User", state);
+    cJSON_AddStringToObject(doc, "ic", "mdi:account");
+    publish_discovery_doc("sensor", "last_user", doc);
+}
+
+/* ------------------------------------------------------------ state topics */
+
+static void publish_attributes(const nx8_panel_status_t *st) {
+    cJSON *doc = cJSON_CreateObject();
+
+    cJSON_AddBoolToObject(doc, "armed", st->armed);
+    cJSON_AddBoolToObject(doc, "stay", st->stay);
+    cJSON_AddBoolToObject(doc, "alarm", st->alarm);
+    cJSON_AddBoolToObject(doc, "siren", st->siren);
+    cJSON_AddBoolToObject(doc, "alarm_memory", st->alarm_memory);
+    cJSON_AddBoolToObject(doc, "tamper", st->tamper);
+    cJSON_AddBoolToObject(doc, "fire", st->fire);
+    cJSON_AddBoolToObject(doc, "instant", st->instant);
+    cJSON_AddBoolToObject(doc, "chime", st->chime);
+    cJSON_AddBoolToObject(doc, "entry_delay", st->entry_delay);
+    cJSON_AddBoolToObject(doc, "exit_delay", st->exit_delay);
+    cJSON_AddBoolToObject(doc, "ready_to_arm", st->ready_to_arm);
+    cJSON_AddBoolToObject(doc, "bypass_active", st->bypass_active);
+    cJSON_AddNumberToObject(doc, "last_user", st->last_user);
+
+    cJSON *bypassed = cJSON_CreateArray();
+    for (int z = 0; z < nx8_panel_zone_count(); z++) {
+        if (st->zones_bypassed & ((uint64_t)1 << z)) {
+            cJSON_AddItemToArray(bypassed, cJSON_CreateNumber(z + 1));
+        }
+    }
+    cJSON_AddItemToObject(doc, "bypassed_zones", bypassed);
+
+    char *payload = cJSON_PrintUnformatted(doc);
+    if (payload) {
+        topic(s_topic, sizeof(s_topic), "alarm/attributes");
+        pub(s_topic, payload, true);
+        cJSON_free(payload);
+    }
+    cJSON_Delete(doc);
+}
+
+/** Publish whatever differs from the last published snapshot. */
+static void publish_state(const nx8_panel_status_t *st, bool force) {
+    char buf[16];
+
+    if (force || st->state != s_published.state) {
+        topic(s_topic, sizeof(s_topic), "alarm/state");
+        pub(s_topic, nx8_arm_state_ha(st->state), true);
+    }
+
+    for (int z = 0; z < nx8_panel_zone_count(); z++) {
+        uint64_t bit = (uint64_t)1 << z;
+        if (force || (st->zones_open & bit) != (s_published.zones_open & bit)) {
+            topic(s_topic2, sizeof(s_topic2), "zone/%d", z + 1);
+            pub_bool(s_topic2, st->zones_open & bit);
+        }
+    }
+
+    if (force || st->ready_to_arm != s_published.ready_to_arm) {
+        topic(s_topic, sizeof(s_topic), "ready");
+        pub_bool(s_topic, st->ready_to_arm);
+    }
+    if (force || st->fire != s_published.fire) {
+        topic(s_topic, sizeof(s_topic), "fire");
+        pub_bool(s_topic, st->fire);
+    }
+    if (force || st->tamper != s_published.tamper) {
+        topic(s_topic, sizeof(s_topic), "tamper");
+        pub_bool(s_topic, st->tamper);
+    }
+    if (force || st->bus_ok != s_published.bus_ok) {
+        topic(s_topic, sizeof(s_topic), "bus");
+        pub_bool(s_topic, st->bus_ok);
+    }
+    if (force || st->last_user != s_published.last_user) {
+        topic(s_topic, sizeof(s_topic), "last_user");
+        snprintf(buf, sizeof(buf), "%u", st->last_user);
+        pub(s_topic, buf, true);
+    }
+
+    /* The attribute blob is cheap enough to send whenever anything moved. */
+    publish_attributes(st);
+
+    s_published = *st;
+    s_have_published = true;
+}
+
+/* ----------------------------------------------------------------- events */
+
+static void handle_command(const char *payload, int len) {
+    char cmd[24];
+    esp_err_t err;
+
+    if (len <= 0 || len >= (int)sizeof(cmd)) return;
+    memcpy(cmd, payload, len);
+    cmd[len] = '\0';
+
+    if (!strcmp(cmd, "ARM_AWAY")) {
+        err = nx8_panel_arm_away();
+    } else if (!strcmp(cmd, "ARM_HOME") || !strcmp(cmd, "ARM_NIGHT")) {
+        err = nx8_panel_arm_stay();
+    } else if (!strcmp(cmd, "DISARM")) {
+        err = nx8_panel_disarm();
+    } else {
+        ESP_LOGW(TAG, "ignoring unknown command '%s'", cmd);
+        return;
+    }
+
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "%s rejected: %s", cmd, nx8_panel_error_text(err));
+    }
+}
+
+static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_id, void *event_data) {
+    esp_mqtt_event_handle_t event = event_data;
+
+    switch ((esp_mqtt_event_id_t)event_id) {
+        case MQTT_EVENT_CONNECTED: {
+            /* Our own buffer: s_topic belongs to the publisher task. */
+            char t[TOPIC_MAX];
+
+            ESP_LOGI(TAG, "connected to %s", s_cfg.uri);
+            s_connected = true;
+
+            topic(t, sizeof(t), "status");
+            esp_mqtt_client_publish(s_client, t, "online", 0, 1, true);
+
+            topic(t, sizeof(t), "alarm/set");
+            esp_mqtt_client_subscribe(s_client, t, 1);
+
+            /* Republish everything: discovery may have been purged, and HA may
+             * have restarted since we last spoke. */
+            s_have_published = false;
+            xTaskNotifyGive(s_pub_task);
+            break;
+        }
+        case MQTT_EVENT_DISCONNECTED:
+            ESP_LOGW(TAG, "disconnected");
+            s_connected = false;
+            break;
+        case MQTT_EVENT_DATA:
+            handle_command(event->data, event->data_len);
+            break;
+        case MQTT_EVENT_ERROR:
+            ESP_LOGE(TAG, "mqtt error");
+            break;
+        default:
+            break;
+    }
+}
+
+/* ------------------------------------------------------- publisher plumbing */
+
+static void on_panel_status(const nx8_panel_status_t *status, void *ctx) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pending = *status;
+    xSemaphoreGive(s_lock);
+    if (s_pub_task) xTaskNotifyGive(s_pub_task);
+}
+
+static void publisher_task(void *arg) {
+    for (;;) {
+        /* Wake on a status change, and periodically so a reconnect that raced
+         * with a quiet panel still gets its full republish. */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+
+        if (!s_connected) continue;
+
+        nx8_panel_status_t st;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        st = s_pending;
+        xSemaphoreGive(s_lock);
+
+        bool force = !s_have_published;
+        if (force) publish_discovery();
+        if (force || memcmp(&st, &s_published, sizeof(st)) != 0) {
+            publish_state(&st, force);
+        }
+    }
+}
+
+/* ------------------------------------------------------------- public API */
+
+void ha_mqtt_default_config(ha_mqtt_config_t *config) {
+    uint8_t mac[6] = {0};
+
+    if (!config) return;
+    memset(config, 0, sizeof(*config));
+
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(config->node_id, sizeof(config->node_id), "nx8_%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(config->device_name, sizeof(config->device_name), "NX-8 Alarm");
+    snprintf(config->prefix, sizeof(config->prefix), "nx8");
+    snprintf(config->discovery, sizeof(config->discovery), "homeassistant");
+}
+
+esp_err_t ha_mqtt_start(const ha_mqtt_config_t *config) {
+    ESP_RETURN_ON_FALSE(config && config->uri[0], ESP_ERR_INVALID_ARG, TAG, "no broker uri");
+    ESP_RETURN_ON_FALSE(!s_client, ESP_ERR_INVALID_STATE, TAG, "already started");
+
+    s_cfg = *config;
+    if (!s_cfg.prefix[0]) snprintf(s_cfg.prefix, sizeof(s_cfg.prefix), "nx8");
+    if (!s_cfg.discovery[0]) snprintf(s_cfg.discovery, sizeof(s_cfg.discovery), "homeassistant");
+    if (!s_cfg.device_name[0]) snprintf(s_cfg.device_name, sizeof(s_cfg.device_name), "NX-8 Alarm");
+
+    if (!s_initialised) {
+        s_lock = xSemaphoreCreateMutex();
+        ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "no memory");
+
+        if (xTaskCreate(publisher_task, "ha_pub", 5120, NULL, 4, &s_pub_task) != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
+        ESP_RETURN_ON_ERROR(nx8_panel_add_observer(on_panel_status, NULL), TAG, "add observer");
+        s_initialised = true;
+    }
+
+    nx8_panel_get_status(&s_pending);
+    memset(&s_published, 0, sizeof(s_published));
+    s_have_published = false;
+
+    char will_topic[TOPIC_MAX];
+    topic(will_topic, sizeof(will_topic), "status");
+
+    esp_mqtt_client_config_t mqtt_cfg = {
+        .broker.address.uri = s_cfg.uri,
+        .credentials.username = s_cfg.username[0] ? s_cfg.username : NULL,
+        .credentials.authentication.password = s_cfg.password[0] ? s_cfg.password : NULL,
+        .credentials.client_id = s_cfg.node_id,
+        .session.last_will = {
+            .topic = will_topic,
+            .msg = "offline",
+            .msg_len = 7,
+            .qos = 1,
+            .retain = 1,
+        },
+        .session.keepalive = 30,
+    };
+
+    s_client = esp_mqtt_client_init(&mqtt_cfg);
+    ESP_RETURN_ON_FALSE(s_client, ESP_FAIL, TAG, "client init failed");
+
+    ESP_RETURN_ON_ERROR(esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL),
+                        TAG, "register events");
+
+    ESP_RETURN_ON_ERROR(esp_mqtt_client_start(s_client), TAG, "start client");
+
+    ESP_LOGI(TAG, "publishing as %s to %s", s_cfg.node_id, s_cfg.uri);
+    return ESP_OK;
+}
+
+esp_err_t ha_mqtt_stop(void) {
+    if (!s_client) return ESP_OK;
+    s_connected = false;
+    esp_mqtt_client_stop(s_client);
+    esp_mqtt_client_destroy(s_client);
+    s_client = NULL;
+    return ESP_OK;
+}
+
+bool ha_mqtt_is_connected(void) { return s_connected; }
+
+const char *ha_mqtt_uri(void) { return s_cfg.uri; }

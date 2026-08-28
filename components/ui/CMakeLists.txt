@@ -1,0 +1,22 @@
+idf_component_register(
+        SRCS
+          "ui.c"
+          "ui_nav.c"
+          "screens/screen_boot.c"
+          "screens/screen_panel.c"
+          "screens/screen_settings.c"
+          "screens/screen_mqtt_setup.c"
+          "screens/screen_code_setup.c"
+          "screens/screen_wifi_connect.c"
+          "screens/screen_wifi_list.c"
+          "screens/screen_wifi_password.c"
+        INCLUDE_DIRS
+          "include"
+        REQUIRES
+          lvgl
+          esp_lvgl_port
+          wifi
+          storage
+          nx8_panel
+          ha_mqtt
+)
