@@ -265,3 +265,31 @@ esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *o
  * ignores a write is otherwise indistinguishable from one that accepted it.
  */
 esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t value);
+
+/* --------------------------------------------------------------- user codes */
+
+/** Empty digit in a packed user code; a slot with no code reads as all of them. */
+#define NX8_USER_EMPTY 0xff
+
+typedef struct {
+    uint8_t user;          /*!< 1-based, as the keypad numbers them */
+    bool present;          /*!< false when the slot holds no code */
+    char code[7];          /*!< NUL-terminated digits, empty when absent */
+    uint8_t authority;     /*!< authority byte, meaning not yet decoded */
+    uint8_t partitions;    /*!< as reported; not yet decoded either */
+} nx8_user_t;
+
+/**
+ * Read one user's code back from the panel.
+ *
+ * User codes are not in the programming location space -- they have their own
+ * message, 0xd5, answered with the code in clear.
+ */
+esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out);
+
+/**
+ * Set or clear one user's code.
+ *
+ * @param code  four or six digits, or NULL/empty to delete the user.
+ */
+esp_err_t nx8_user_write(uint8_t user, const char *code);

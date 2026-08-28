@@ -98,6 +98,7 @@ static void cmd_help(bool authed) {
     out("  unlock / lock       allow or forbid writes in this session\r\n");
     out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
+    out("  user list|get|set|delete    read and change user codes\r\n");
     out("  config [text]       search settings by name\r\n");
     out("  config get <name>   read one setting\r\n");
     out("  config set <name> <on|off|number>\r\n");
@@ -400,6 +401,60 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
                     }
                 }
             }
+        }
+    } else if (!strcmp(cmd, "user")) {
+        if (argc < 2) {
+            out("usage: user list\r\n"
+                "       user get <n>\r\n"
+                "       user set <n> <4 or 6 digits>\r\n"
+                "       user delete <n>\r\n");
+        } else if (!strcmp(argv[1], "list")) {
+            int last = argc > 2 ? atoi(argv[2]) : 40;
+            int used = 0;
+            if (last < 1 || last > 99) last = 40;
+            out("user  code   authority\r\n");
+            for (int u = 1; u <= last; u++) {
+                nx8_user_t rec;
+                if (nx8_user_read((uint8_t)u, &rec) != ESP_OK) continue;
+                if (!rec.present) continue;
+                out("%4d  %-6s 0x%02x\r\n", u, rec.code, rec.authority);
+                used++;
+            }
+            out("%d slot%s in use of %d checked\r\n", used, used == 1 ? "" : "s", last);
+        } else if (!strcmp(argv[1], "get") && argc > 2) {
+            nx8_user_t rec;
+            esp_err_t err = nx8_user_read((uint8_t)atoi(argv[2]), &rec);
+            if (err != ESP_OK) {
+                out("read failed: %s\r\n", esp_err_to_name(err));
+            } else if (!rec.present) {
+                out("user %d has no code\r\n", rec.user);
+            } else {
+                out("user %d = %s   authority 0x%02x  partitions 0x%02x\r\n",
+                    rec.user, rec.code, rec.authority, rec.partitions);
+            }
+        } else if ((!strcmp(argv[1], "set") || !strcmp(argv[1], "delete")) && argc > 2) {
+            bool del = !strcmp(argv[1], "delete");
+            int u = atoi(argv[2]);
+
+            if (!*prog) {
+                out("writes are locked -- 'unlock' first\r\n");
+            } else if (!del && argc < 4) {
+                out("usage: user set <n> <4 or 6 digits>\r\n");
+            } else if (u == 1) {
+                /* Usually the master. Losing it is not the same class of
+                 * problem as losing any other code. */
+                out("refusing: user 1 is normally the master code. Change it at\r\n"
+                    "the keypad, where a mistake is visible immediately.\r\n");
+            } else {
+                esp_err_t err = nx8_user_write((uint8_t)u, del ? NULL : argv[3]);
+                if (err == ESP_OK) {
+                    out("user %d %s, verified\r\n", u, del ? "deleted" : "set");
+                } else {
+                    out("failed: %s\r\n", esp_err_to_name(err));
+                }
+            }
+        } else {
+            out("usage: user list | get <n> | set <n> <code> | delete <n>\r\n");
         }
     } else if (!strcmp(cmd, "unlock")) {
         /*

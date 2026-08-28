@@ -153,6 +153,22 @@ static bool s_prog_reply_valid;
  * exactly what happened, on every console disconnect, until this existed.
  */
 static volatile bool s_prog_active;
+
+/* The answer to a user-code query, filled in by the receive task. */
+static nx8_user_t s_user_reply;
+static bool s_user_reply_valid;
+
+/** Digits pack two per byte, low nibble first; 0xff is an absent pair. */
+static void user_unpack(const uint8_t *b, int n, char *out) {
+    int at = 0;
+    for (int i = 0; i < n; i++) {
+        if (b[i] == NX8_USER_EMPTY) continue;
+        out[at++] = (char)('0' + (b[i] & 0x0f));
+        out[at++] = (char)('0' + (b[i] >> 4));
+    }
+    out[at] = '\0';
+}
+
 static uint8_t s_cmd_stay[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01};
 static uint8_t s_cmd_away[5] = {NX8_PANEL_ADDR, 0xd1, NX8_DEFAULT_KEYPAD_ADDR, 0x02, 0x01};
 static uint8_t s_cmd_off[8] = {NX8_PANEL_ADDR, 0xd0, NX8_DEFAULT_KEYPAD_ADDR, 0x00, 0x01, 0, 0, 0};
@@ -729,8 +745,16 @@ static void handle_message_for_us(void) {
                 if (s_prog_done) xSemaphoreGive(s_prog_done);
             }
             break;
-        case 0x70: /* PIN echo */
+        case 0x70: /* PIN echo, or the answer to a user-code query */
             if (read_payload(hdr, hdr + 6) && crc_ok(hdr + 6)) {
+                const uint8_t *p = &s_msg[hdr];
+                s_user_reply.user = p[0];
+                s_user_reply.present = !(p[1] == NX8_USER_EMPTY && p[2] == NX8_USER_EMPTY);
+                user_unpack(&p[1], 2, s_user_reply.code);
+                s_user_reply.authority = p[3];
+                s_user_reply.partitions = p[4];
+                s_user_reply_valid = true;
+                if (s_prog_done) xSemaphoreGive(s_prog_done);
                 esp_err_t err = nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
                 if (err != ESP_OK) ESP_LOGW(TAG, "PIN echo ack failed: %s", esp_err_to_name(err));
             }
@@ -1397,6 +1421,71 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
  * So the request is not sent, the exit is not sent, and nothing needs to track
  * a mode the panel does not require us to be in.
  */
+
+/* --------------------------------------------------------------- user codes */
+
+/*
+ * Captured on a live NX-6V2 while adding and deleting a user at the keypad:
+ *
+ *   08 d5 c8 | 14                   read user 20
+ *   c8 70    | 14 ff ff 23 70 03    empty: code bytes are 0xff
+ *   08 d3 c8 | 14 ff 34 12 23       set user 20 to 4321
+ *   c8 70    | 14 34 12 23 70 03    confirmed
+ *
+ * The reply is a 0x70, the same type the panel uses to answer a go-to-program
+ * request, so which one arrived is decided by what was last asked for.
+ */
+esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out) {
+    uint8_t body[1] = {user};
+
+    s_user_reply_valid = false;
+    xSemaphoreTake(s_prog_done, 0);
+    ESP_RETURN_ON_ERROR(prog_queue(0xd5, body, sizeof(body)), TAG, "queue user read");
+
+    if (xSemaphoreTake(s_prog_done, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (!s_user_reply_valid || s_user_reply.user != user) return ESP_ERR_INVALID_RESPONSE;
+
+    *out = s_user_reply;
+    return ESP_OK;
+}
+
+esp_err_t nx8_user_write(uint8_t user, const char *code) {
+    uint8_t body[5];
+    size_t n = code ? strlen(code) : 0;
+
+    if (n != 0 && n != 4 && n != 6) return ESP_ERR_INVALID_ARG;
+
+    /* Read first: the authority byte travels with the code and overwriting it
+     * with a guess would change what the user is allowed to do. */
+    nx8_user_t before;
+    esp_err_t err = nx8_user_read(user, &before);
+    if (err != ESP_OK) return err;
+
+    body[0] = user;
+    body[1] = body[2] = body[3] = NX8_USER_EMPTY;
+    for (size_t i = 0; i < n; i++) {
+        if (code[i] < '0' || code[i] > '9') return ESP_ERR_INVALID_ARG;
+        uint8_t d = (uint8_t)(code[i] - '0');
+        /* Four digits occupy the last two bytes; six fill all three. */
+        size_t slot = (n == 4 ? 1 : 0) + i / 2;
+        if (i & 1) body[1 + slot] = (uint8_t)((body[1 + slot] & 0x0f) | (d << 4));
+        else       body[1 + slot] = (uint8_t)((body[1 + slot] & 0xf0) | d);
+    }
+    body[4] = before.authority;
+
+    evlog_add(EVLOG_BUS, "user %u code %s", user, n ? "set" : "cleared");
+    ESP_RETURN_ON_ERROR(prog_queue(0xd3, body, sizeof(body)), TAG, "queue user write");
+
+    /* Verify: a write that was ignored looks exactly like one that took. */
+    vTaskDelay(pdMS_TO_TICKS(400));
+    nx8_user_t after;
+    ESP_RETURN_ON_ERROR(nx8_user_read(user, &after), TAG, "read back");
+    if (after.present != (n != 0)) return ESP_ERR_INVALID_RESPONSE;
+    if (n && strcmp(after.code, code) != 0) return ESP_ERR_INVALID_RESPONSE;
+    return ESP_OK;
+}
 
 const char *nx8_panel_error_text(esp_err_t err) {
     switch (err) {
