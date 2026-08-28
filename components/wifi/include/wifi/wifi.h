@@ -3,6 +3,14 @@
 #include <stddef.h>
 
 #include <esp_err.h>
+#include <esp_wifi_types.h>
+
+/** One distinct network, after duplicate SSIDs have been merged. */
+typedef struct {
+    char ssid[33];
+    int8_t rssi;                /*!< strongest seen for this SSID, in dBm */
+    wifi_auth_mode_t authmode;  /*!< of that strongest access point */
+} wifi_ap_t;
 
 typedef void (*wifi_scan_done_cb_t)(void);
 
@@ -29,7 +37,23 @@ void wifi_init(void);
  */
 esp_err_t wifi_scan(wifi_scan_done_cb_t cb);
 
-int wifi_get_scan_results(char ssids[][33], int max);
+/**
+ * @brief Collect the last scan's results, one entry per network.
+ *
+ * Access points sharing an SSID are merged, keeping the strongest, so a mesh
+ * or several APs on one network appear once rather than once per radio.
+ * Results are ordered strongest first, and hidden networks are dropped since
+ * they cannot be picked from a list anyway.
+ *
+ * Merging is display-only: with WIFI_ALL_CHANNEL_SCAN and no pinned BSSID the
+ * driver still associates with whichever access point is best.
+ *
+ * @param out array of at least @p max entries
+ * @param max maximum distinct networks to return; when more exist, the
+ *            strongest @p max are kept
+ * @return number of entries written
+ */
+int wifi_get_scan_results(wifi_ap_t *out, int max);
 
 /**
  * @brief Associate using the credentials in NVS.

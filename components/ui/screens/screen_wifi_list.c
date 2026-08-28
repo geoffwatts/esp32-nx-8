@@ -15,17 +15,28 @@ static const char *TAG = "screen_wifi_list";
 static lv_obj_t *list;
 static lv_obj_t *spinner;
 
+/* Held across the async scan callback, and indexed by the row handlers. */
+static wifi_ap_t s_aps[MAX_NETWORKS];
+static int s_ap_count;
+
+/*
+ * Rows carry their index rather than their text. Reading the SSID back out of
+ * the widget worked, but only by accident of child ordering, and it is the
+ * pattern that produced a use-after-free once already.
+ */
 static void wifi_btn_event(lv_event_t *e) {
-    const char *ssid = lv_list_get_button_text(list, lv_event_get_target(e));
-    ESP_LOGI(TAG, "selected %s", ssid);
-    ui_nav_show_wifi_password(ssid);
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+
+    if (index < 0 || index >= s_ap_count) return;
+    ESP_LOGI(TAG, "selected %s (%d dBm)", s_aps[index].ssid, s_aps[index].rssi);
+    ui_nav_show_wifi_password(s_aps[index].ssid);
 }
+
+
 
 static void back_cb(lv_event_t *e) { ui_nav_show_panel(); }
 
 static void update_list_async(void *arg) {
-    static char ssids[MAX_NETWORKS][33];
-
     if (!list) return;
 
     if (spinner) {
@@ -33,12 +44,32 @@ static void update_list_async(void *arg) {
         spinner = NULL;
     }
 
-    const int count = wifi_get_scan_results(ssids, MAX_NETWORKS);
-    for (int i = 0; i < count; i++) {
-        lv_obj_t *btn = lv_list_add_button(list, LV_SYMBOL_WIFI, ssids[i]);
-        lv_obj_add_event_cb(btn, wifi_btn_event, LV_EVENT_CLICKED, NULL);
+    s_ap_count = wifi_get_scan_results(s_aps, MAX_NETWORKS);
+
+    for (int i = 0; i < s_ap_count; i++) {
+        lv_obj_t *btn = lv_list_add_button(list, LV_SYMBOL_WIFI, s_aps[i].ssid);
+        lv_obj_add_event_cb(btn, wifi_btn_event, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        /*
+         * Signal on the right, in dBm. The list button is a flex row whose
+         * text label already grows, so a trailing label is pushed right on its
+         * own -- no alignment needed, and alignment would be ignored anyway.
+         *
+         * Plain digits rather than bar glyphs: the built-in Montserrat set is
+         * ASCII plus LVGL's own symbols, so anything prettier risks rendering
+         * as an empty box. An open network gets a warning, since that is the
+         * unusual case worth flagging.
+         */
+        lv_obj_t *meta = lv_label_create(btn);
+        if (s_aps[i].authmode == WIFI_AUTH_OPEN) {
+            lv_label_set_text_fmt(meta, "%d " LV_SYMBOL_WARNING, s_aps[i].rssi);
+        } else {
+            lv_label_set_text_fmt(meta, "%d", s_aps[i].rssi);
+        }
+        lv_obj_set_style_text_color(meta, UI_COL_MUTED, 0);
     }
-    if (!count) lv_list_add_text(list, "No networks found");
+
+    if (!s_ap_count) lv_list_add_text(list, "No networks found");
 }
 
 static void on_scan_done(void) {
@@ -95,6 +126,7 @@ static void create(void *arg) {
 static void destroy(void) {
     list = NULL;
     spinner = NULL;
+    s_ap_count = 0;
 }
 
 const ui_screen_t screen_wifi_list = {

@@ -218,31 +218,84 @@ esp_err_t wifi_scan(wifi_scan_done_cb_t cb) {
     return err;
 }
 
-int wifi_get_scan_results(char ssids[][33], int max) {
-    uint16_t ap_count = 0;
-    wifi_ap_record_t *ap_records = NULL;
-    esp_wifi_scan_get_ap_num(&ap_count);
+/** Index of the weakest entry, so a full list can still take a stronger one. */
+static int weakest_of(const wifi_ap_t *aps, int count) {
+    int worst = 0;
+    for (int i = 1; i < count; i++) {
+        if (aps[i].rssi < aps[worst].rssi) worst = i;
+    }
+    return worst;
+}
 
+int wifi_get_scan_results(wifi_ap_t *out, int max) {
+    uint16_t ap_count = 0;
+    wifi_ap_record_t *records = NULL;
+    int count = 0;
+
+    if (!out || max <= 0) return 0;
+
+    esp_wifi_scan_get_ap_num(&ap_count);
     if (ap_count == 0) return 0;
 
-    ap_records = malloc(sizeof(wifi_ap_record_t) * ap_count);
-    if (!ap_records) return 0;
+    records = malloc(sizeof(wifi_ap_record_t) * ap_count);
+    if (!records) return 0;
 
-    esp_err_t err = esp_wifi_scan_get_ap_records(&ap_count, ap_records);
+    esp_err_t err = esp_wifi_scan_get_ap_records(&ap_count, records);
     if (err != ESP_OK) {
         /* An aborted scan used to reboot the device through ESP_ERROR_CHECK. */
         ESP_LOGW(TAG_STA, "no scan results: %s", esp_err_to_name(err));
-        free(ap_records);
+        free(records);
         return 0;
     }
 
-    int count = ap_count < max ? ap_count : max;
-    for (int i = 0; i < count; i++) {
-        strncpy(ssids[i], (char *) ap_records[i].ssid, 32);
-        ssids[i][32] = '\0';
+    for (int i = 0; i < ap_count; i++) {
+        const char *ssid = (const char *)records[i].ssid;
+
+        /* Hidden networks scan as an empty SSID and cannot be chosen. */
+        if (ssid[0] == '\0') continue;
+
+        /* Several access points on one network are one entry; keep the
+         * strongest, which is also the one the driver will associate with. */
+        int existing = -1;
+        for (int j = 0; j < count; j++) {
+            if (strncmp(out[j].ssid, ssid, sizeof(out[j].ssid) - 1) == 0) {
+                existing = j;
+                break;
+            }
+        }
+
+        int slot;
+        if (existing >= 0) {
+            if (records[i].rssi <= out[existing].rssi) continue;
+            slot = existing;
+        } else if (count < max) {
+            slot = count++;
+        } else {
+            /* Full: displace the weakest, but only for something better. */
+            slot = weakest_of(out, count);
+            if (records[i].rssi <= out[slot].rssi) continue;
+        }
+
+        strncpy(out[slot].ssid, ssid, sizeof(out[slot].ssid) - 1);
+        out[slot].ssid[sizeof(out[slot].ssid) - 1] = '\0';
+        out[slot].rssi = records[i].rssi;
+        out[slot].authmode = records[i].authmode;
     }
 
-    free(ap_records);
+    free(records);
+
+    /* Strongest first. Insertion sort: this list is at most a couple of dozen. */
+    for (int i = 1; i < count; i++) {
+        wifi_ap_t key = out[i];
+        int j = i - 1;
+        while (j >= 0 && out[j].rssi < key.rssi) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = key;
+    }
+
+    ESP_LOGI(TAG_STA, "scan: %u access points -> %d networks", ap_count, count);
     return count;
 }
 
