@@ -36,3 +36,10 @@ CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_26=y
+
+# Bus tracing fills this fast, and a capture that scrolls away mid-session is
+# worse than useless -- you only find out afterwards. Set here rather than left
+# to the Kconfig default: an existing sdkconfig keeps whatever value it already
+# has, so raising the default alone changes nothing on a tree that has been
+# built before.
+CONFIG_NX8_LOG_RING_BYTES=32768
