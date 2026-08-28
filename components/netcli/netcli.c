@@ -322,15 +322,14 @@ static void handle_line(char *line, bool *authed, int *auth_failures, bool *quit
             }
         }
     } else if (!strcmp(cmd, "disable")) {
-        esp_err_t err = nx8_prog_exit();
+        nx8_prog_exit();
         *prog = false;
-        if (err == ESP_ERR_INVALID_STATE) {
-            out("was not in programming mode; nothing sent.\r\n"
-                "The exit key is the Away key -- pressing it outside\r\n"
-                "programming mode arms the panel, so it is not sent blind.\r\n");
-        } else {
-            out("left programming mode\r\n");
-        }
+        out("Forgotten here -- but the panel may still be in programming mode.\r\n"
+            "Press Exit twice on the keypad to leave it.\r\n"
+            "\r\n"
+            "This device will not send that key. It is the same key as Away,\r\n"
+            "and the panel decides which it means from a state we cannot see;\r\n"
+            "sending it at the wrong moment arms the panel instead of exiting.\r\n");
     } else if (!strcmp(cmd, "prog")) {
         if (argc < 3 || (strcmp(argv[1], "read") && strcmp(argv[1], "set"))) {
             out("usage: prog read <location>\r\n"
@@ -500,8 +499,9 @@ static void netcli_task(void *arg) {
         serve_client();
         s_client_fd = -1;
 
-        /* Leaving the panel in programming mode because a socket dropped would
-         * be a poor way to find out the session ended. */
+        /* Deliberately does not transmit -- see nx8_prog_exit(). A dropped
+         * socket used to press the Away key here, on every session, whether or
+         * not programming had ever been entered. */
         nx8_prog_exit();
 
         /* Revealing codes is a deliberate, supervised act. It does not outlive

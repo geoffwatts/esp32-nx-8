@@ -131,6 +131,15 @@ static uint8_t s_prog_tx[NX8_PROG_HDR + NX8_PROG_BODY];
 _Static_assert(sizeof(s_prog_tx) >= NX8_PROG_HDR + NX8_PROG_BODY, "prog tx buffer too small");
 static size_t s_prog_tx_len;
 static SemaphoreHandle_t s_prog_done;
+/*
+ * Given by the send task once a queued programming frame has actually reached
+ * the wire. The queue is one slot deep and the transmit window only opens after
+ * a panel broadcast -- about every 400 ms -- so a caller that queues a frame and
+ * moves on will have its frame overwritten by whatever it does next. That is
+ * precisely what happened to every write: queued, then clobbered by the read
+ * issued to verify it, and never sent at all.
+ */
+static SemaphoreHandle_t s_prog_sent;
 static nx8_prog_location_t s_prog_reply;
 static bool s_prog_reply_valid;
 /*
@@ -996,6 +1005,7 @@ static void nx8_send_task(void *arg) {
             if (perr != ESP_OK) {
                 ESP_LOGW(TAG, "programming request not sent: %s", esp_err_to_name(perr));
             }
+            xSemaphoreGive(s_prog_sent);
             continue;
         }
 
@@ -1234,9 +1244,10 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     s_mutex = xSemaphoreCreateMutex();
     s_cmd_mutex = xSemaphoreCreateMutex();
     s_prog_done = xSemaphoreCreateBinary();
+    s_prog_sent = xSemaphoreCreateBinary();
     s_send_ok = xSemaphoreCreateBinary();
     s_acked = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(s_mutex && s_cmd_mutex && s_send_ok && s_acked && s_prog_done,
+    ESP_RETURN_ON_FALSE(s_mutex && s_cmd_mutex && s_send_ok && s_acked && s_prog_done && s_prog_sent,
                         ESP_ERR_NO_MEM, TAG, "no memory");
 
     memset(&s_status, 0, sizeof(s_status));
@@ -1280,46 +1291,42 @@ void nx8_panel_get_diag(nx8_panel_diag_t *out_diag) {
 /** How long to wait for the panel to answer a programming request. */
 #define NX8_PROG_TIMEOUT_MS 2000
 
-/** Queue one programming message and wait for the panel's reply. */
-static esp_err_t prog_exchange(const uint8_t *body, size_t len, bool expect_reply) {
-    /* The whole frame, not just the body: the header goes in front of it. */
+/**
+ * Put a frame in the single-slot queue and wait until the send task has put it
+ * on the wire, so the caller cannot overwrite it with its next request.
+ */
+static esp_err_t prog_queue(uint8_t type, const uint8_t *body, size_t len) {
     if (len + NX8_PROG_HDR > sizeof(s_prog_tx)) return ESP_ERR_INVALID_SIZE;
+
+    xSemaphoreTake(s_prog_sent, 0); /* flush a stale completion */
 
     xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
     s_prog_tx[0] = NX8_PANEL_ADDR;
-    s_prog_tx[1] = 0xe0; /* location data, long form: our address follows */
+    s_prog_tx[1] = type;
     s_prog_tx[2] = s_cfg.keypad_addr;
     memcpy(&s_prog_tx[3], body, len);
-    s_prog_tx_len = len + 3;
+    s_prog_tx_len = len + NX8_PROG_HDR;
     xSemaphoreGive(s_cmd_mutex);
 
-    if (!expect_reply) return ESP_OK;
-
-    s_prog_reply_valid = false;
-    xSemaphoreTake(s_prog_done, 0); /* flush a stale completion */
-    if (xSemaphoreTake(s_prog_done, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
+    if (xSemaphoreTake(s_prog_sent, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
+        ESP_LOGW(TAG, "no transmit window for a programming frame");
         return ESP_ERR_TIMEOUT;
     }
-    return s_prog_reply_valid ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    return ESP_OK;
 }
 
 esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *out) {
     uint8_t body[2];
     int n = nx8_prog_build_read(module, location, body);
 
-    /* A read request is the short form -- type 0x20, no data. */
-    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
-    s_prog_tx[0] = NX8_PANEL_ADDR;
-    s_prog_tx[1] = 0xa0;
-    s_prog_tx[2] = s_cfg.keypad_addr;
-    memcpy(&s_prog_tx[3], body, (size_t)n);
-    s_prog_tx_len = (size_t)n + 3;
-    xSemaphoreGive(s_cmd_mutex);
-
     s_prog_reply_valid = false;
     xSemaphoreTake(s_prog_done, 0);
+
+    /* 0xa0: a read request, long form so our address travels with it. */
+    ESP_RETURN_ON_ERROR(prog_queue(0xa0, body, (size_t)n), TAG, "queue read");
+
     if (xSemaphoreTake(s_prog_done, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
-        ESP_LOGW(TAG, "no answer reading location %u -- are we enrolled?", location);
+        ESP_LOGW(TAG, "no answer reading location %u", location);
         return ESP_ERR_TIMEOUT;
     }
     if (!s_prog_reply_valid) return ESP_ERR_INVALID_RESPONSE;
@@ -1351,7 +1358,7 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
     if (n < 0) return ESP_ERR_INVALID_STATE;
 
     evlog_add(EVLOG_BUS, "prog write loc %u seg %d = %u", location, segment, value);
-    ESP_RETURN_ON_ERROR(prog_exchange(body, (size_t)n, false), TAG, "write");
+    ESP_RETURN_ON_ERROR(prog_queue(0xe0, body, (size_t)n), TAG, "write");
 
     /* Verify. A panel that silently ignored the write looks exactly like one
      * that took it, unless the value actually changed. */
@@ -1367,57 +1374,49 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
 }
 
 esp_err_t nx8_prog_enter(const char *code) {
-    uint8_t body[6];
+    uint8_t body[5];
     if (!code) return ESP_ERR_INVALID_ARG;
 
     size_t n = strlen(code);
     if (n != 4 && n != 6) return ESP_ERR_INVALID_ARG;
 
-    body[0] = s_cfg.keypad_addr;
-    body[1] = 0x01; /* function: go to program */
-    body[2] = 0x01; /* partition mask */
-    body[3] = body[4] = body[5] = 0;
+    body[0] = 0x01; /* function: go to program */
+    body[1] = 0x01; /* partition mask */
+    body[2] = body[3] = body[4] = 0;
     for (size_t i = 0; i < n; i++) {
         if (code[i] < 0x30 || code[i] > 0x39) return ESP_ERR_INVALID_ARG;
         uint8_t d = (uint8_t)(code[i] - 0x30);
-        body[3 + i / 2] |= (uint8_t)((i & 1) ? (d << 4) : d);
+        body[2 + i / 2] |= (uint8_t)((i & 1) ? (d << 4) : d);
     }
 
-    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
-    s_prog_tx[0] = NX8_PANEL_ADDR;
-    s_prog_tx[1] = 0xd0;
-    memcpy(&s_prog_tx[2], body, sizeof(body));
-    s_prog_tx_len = 2 + sizeof(body);
-    xSemaphoreGive(s_cmd_mutex);
-
-    /* Requested, not achieved: only a successful read proves the panel took
-     * the code, and until then the exit key must not be sent. */
     s_prog_active = false;
     evlog_add(EVLOG_BUS, "programming mode requested");
-    return ESP_OK;
+    return prog_queue(0xd0, body, sizeof(body));
 }
 
 esp_err_t nx8_prog_exit(void) {
-    uint8_t msg[5] = {NX8_PANEL_ADDR, 0xd1, s_cfg.keypad_addr, 0x02, 0x01};
-
     /*
-     * Only when we know the panel is in programming mode. Outside it this key
-     * arms Away, so an unguarded exit -- fired from the console's disconnect
-     * path, on every session, whether or not programming was ever entered --
-     * silently armed the house.
+     * This device does not leave programming mode. It cannot do so safely.
+     *
+     * The key that leaves programming mode is 0xd1 index 0x02, and that is the
+     * same key as Away: the panel decides which it means from a mode we cannot
+     * observe from here. Sending it while the panel is not in programming mode
+     * does not exit anything, it arms the house.
+     *
+     * Gating it on our own belief about the panel's mode was tried and is not
+     * enough. On the run that produced this comment the panel had accepted the
+     * go-to-program code (0x70 came back 0xff), location reads were answering,
+     * every check we had said "in programming mode" -- and the exit key still
+     * started an exit delay, in the same second the console reported leaving
+     * programming mode.
+     *
+     * So the belief is not the problem; automating a context-dependent key is.
+     * Leaving programming mode is a keypad action now, taken by somebody who
+     * can see what the panel is doing. Costing a walk to the panel is a better
+     * outcome than arming an alarm nobody asked to arm.
      */
-    if (!s_prog_active) {
-        ESP_LOGD(TAG, "not in programming mode; not sending the exit key");
-        return ESP_ERR_INVALID_STATE;
-    }
     s_prog_active = false;
-
-    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
-    memcpy(s_prog_tx, msg, sizeof(msg));
-    s_prog_tx_len = sizeof(msg);
-    xSemaphoreGive(s_cmd_mutex);
-    evlog_add(EVLOG_BUS, "left programming mode");
-    return ESP_OK;
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 const char *nx8_panel_error_text(esp_err_t err) {
