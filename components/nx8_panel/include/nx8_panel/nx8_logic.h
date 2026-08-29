@@ -156,6 +156,19 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to);
  * front of the user, because it was enforced in two of them and forgotten in
  * the third -- the named one, which is the one anybody would actually reach for.
  */
+/**
+ * Is this user slot too dangerous to write?
+ *
+ * User 1 is normally the master code -- the one that opens user programming at
+ * the keypad. Losing it is not the same class of mistake as losing any other
+ * code, so it is changed at the keypad where a mistake is visible immediately.
+ *
+ * Here rather than in whichever interface happens to be in front of you: the
+ * equivalent rule for the go-to-program code was written into two console
+ * commands and forgotten in the third, and there is a screen now as well.
+ */
+static inline bool nx8_user_locked(uint8_t user) { return user == 1; }
+
 static inline bool nx8_prog_location_locked(uint8_t location) {
     return location == 42 || location == 43;
 }

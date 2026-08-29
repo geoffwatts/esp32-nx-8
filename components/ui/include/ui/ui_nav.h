@@ -64,6 +64,15 @@ void ui_nav_show_code_setup(void);
  * configuration without it -- so a prompt would only be theatre. What stands
  * in its place is that this screen is inside the panel box.
  */
+/**
+ * The panel's user codes: which slots are in use, and what each holds.
+ *
+ * Shown in clear, because anything on this bus can read every one of them
+ * without a credential and a list of masked codes would not do the job.
+ */
+void ui_nav_show_users(void);
+void ui_nav_show_user_edit(void);
+
 void ui_nav_show_prog_cats(void);
 void ui_nav_show_prog_list(void);
 void ui_nav_show_prog_edit(void);

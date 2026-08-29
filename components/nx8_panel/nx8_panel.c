@@ -1478,6 +1478,11 @@ esp_err_t nx8_user_write(uint8_t user, const char *code) {
     uint8_t body[5];
     size_t n = code ? strlen(code) : 0;
 
+    if (nx8_user_locked(user)) {
+        ESP_LOGW(TAG, "refusing to write user %u", user);
+        return ESP_ERR_NOT_ALLOWED;
+    }
+
     if (n != 0 && n != 4 && n != 6) return ESP_ERR_INVALID_ARG;
 
     /* Read first: the authority byte travels with the code and overwriting it

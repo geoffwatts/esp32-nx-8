@@ -147,6 +147,9 @@ void test_parse_records_how_much_was_fetched(void);
 void test_a_long_location_declares_more_than_one_window(void);
 void test_set_segment_still_refuses_past_the_window(void);
 
+void test_the_master_user_slot_is_locked(void);
+void test_ordinary_user_slots_are_not_locked(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -236,6 +239,8 @@ int main(void) {
     RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
     RUN_TEST(test_the_program_code_locations_are_locked);
     RUN_TEST(test_ordinary_locations_are_not_locked);
+    RUN_TEST(test_the_master_user_slot_is_locked);
+    RUN_TEST(test_ordinary_user_slots_are_not_locked);
     RUN_TEST(test_parse_records_how_much_was_fetched);
     RUN_TEST(test_a_long_location_declares_more_than_one_window);
     RUN_TEST(test_set_segment_still_refuses_past_the_window);

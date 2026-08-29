@@ -13,6 +13,8 @@ idf_component_register(
           "screens/screen_log.c"
           "screens/screen_wifi_connect.c"
           "screens/screen_prog_cats.c"
+          "screens/screen_user_edit.c"
+          "screens/screen_users.c"
           "screens/screen_prog_edit.c"
           "screens/screen_prog_list.c"
           "screens/screen_wifi_list.c"

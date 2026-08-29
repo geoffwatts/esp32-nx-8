@@ -21,6 +21,7 @@ static void mqtt_cb(lv_event_t *e) { ui_nav_show_mqtt_setup(); }
 static void code_cb(lv_event_t *e) { ui_nav_show_code_setup(); }
 static void diag_cb(lv_event_t *e) { ui_nav_show_diagnostics(); }
 static void prog_cb(lv_event_t *e) { ui_nav_show_prog_cats(); }
+static void users_cb(lv_event_t *e) { ui_nav_show_users(); }
 static void console_cb(lv_event_t *e) { ui_nav_show_console_setup(); }
 
 /* Rows whose value changes while the screen is open. */
@@ -148,6 +149,7 @@ static void create(void *arg) {
     action(page, LV_SYMBOL_UPLOAD, "Home Assistant broker", mqtt_cb);
     action(page, LV_SYMBOL_KEYBOARD, "Alarm code", code_cb);
     action(page, LV_SYMBOL_SETTINGS, "Panel programming", prog_cb);
+    action(page, LV_SYMBOL_USB, "User codes", users_cb);
     action(page, LV_SYMBOL_LIST, "Diagnostics & log", diag_cb);
     action(page, LV_SYMBOL_DOWNLOAD, "Remote console", console_cb);
 

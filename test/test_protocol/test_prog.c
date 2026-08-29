@@ -196,3 +196,20 @@ void test_set_segment_still_refuses_past_the_window(void) {
     TEST_ASSERT_FALSE(nx8_prog_set_segment(&loc, NX8_PROG_WINDOW, 1));
     TEST_ASSERT_FALSE(nx8_prog_set_segment(&loc, NX8_PROG_MAX_SEGMENTS, 1));
 }
+
+/*
+ * User 1 is normally the master code -- the one that opens user programming at
+ * the keypad. The rule lives beside the write rather than in the console, which
+ * is what went wrong with the equivalent rule for the go-to-program code: it
+ * was written into two console commands, forgotten in the third, and there is a
+ * screen now as well.
+ */
+void test_the_master_user_slot_is_locked(void) {
+    TEST_ASSERT_TRUE(nx8_user_locked(1));
+}
+
+void test_ordinary_user_slots_are_not_locked(void) {
+    for (uint8_t u = 2; u <= 40; u++) {
+        TEST_ASSERT_FALSE(nx8_user_locked(u));
+    }
+}

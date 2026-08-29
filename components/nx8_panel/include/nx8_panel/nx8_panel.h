@@ -230,7 +230,6 @@ typedef struct {
 
 void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
 
-
 /* ------------------------------------------------- installer programming */
 
 /*
@@ -270,6 +269,7 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
 
 /** Empty digit in a packed user code; a slot with no code reads as all of them. */
 #define NX8_USER_EMPTY 0xff
+
 
 typedef struct {
     uint8_t user;          /*!< 1-based, as the keypad numbers them */

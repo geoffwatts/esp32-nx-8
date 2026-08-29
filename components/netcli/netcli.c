@@ -664,9 +664,7 @@ static void handle_line(char *line, session_t *ses) {
                 out("writes are locked -- 'unlock' first\r\n");
             } else if (!del && argc < 4) {
                 out("usage: user set <n> <4 or 6 digits>\r\n");
-            } else if (u == 1) {
-                /* Usually the master. Losing it is not the same class of
-                 * problem as losing any other code. */
+            } else if (nx8_user_locked((uint8_t)u)) {
                 out("refusing: user 1 is normally the master code. Change it at\r\n"
                     "the keypad, where a mistake is visible immediately.\r\n");
             } else {
