@@ -18,7 +18,11 @@
 #include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "diag/diag.h"
 #include "esp_mac.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "wifi/wifi.h"
 #include "nx8_panel/nx8_prog_table.h"
 #include "storage/settings.h"
 #include "freertos/FreeRTOS.h"
@@ -250,6 +254,28 @@ static void publish_discovery(void) {
         pub(disc, "", true);
     }
 
+    /* Health. Diagnostic so they sit apart from the alarm controls. */
+    struct {
+        const char *id, *name, *tail, *unit, *dev_cla, *icon;
+    } health[] = {
+        {"uptime", "Uptime", "health/uptime", "s", "duration", NULL},
+        {"heap", "Free memory", "health/heap", "B", "data_size", NULL},
+        {"rssi", "Signal", "health/rssi", "dBm", "signal_strength", NULL},
+        {"restart", "Last restart", "health/restart", NULL, NULL, "mdi:restart"},
+    };
+    for (unsigned i = 0; i < sizeof(health) / sizeof(health[0]); i++) {
+        topic(state, sizeof(state), health[i].tail);
+        doc = entity_json(health[i].id, health[i].name, state);
+        cJSON_AddStringToObject(doc, "ent_cat", "diagnostic");
+        if (health[i].unit) cJSON_AddStringToObject(doc, "unit_of_meas", health[i].unit);
+        if (health[i].dev_cla) cJSON_AddStringToObject(doc, "dev_cla", health[i].dev_cla);
+        if (health[i].icon) cJSON_AddStringToObject(doc, "ic", health[i].icon);
+        /* Measurements, so Home Assistant keeps a graph rather than a
+         * long-term-statistics-free string. */
+        if (health[i].unit) cJSON_AddStringToObject(doc, "stat_cla", "measurement");
+        publish_discovery_doc("sensor", health[i].id, doc);
+    }
+
     topic(state, sizeof(state), "ota/state");
     doc = entity_json("ota", "Update", state);
     cJSON_AddStringToObject(doc, "ic", "mdi:cloud-download");
@@ -258,6 +284,36 @@ static void publish_discovery(void) {
 }
 
 /* ------------------------------------------------------------ state topics */
+
+/*
+ * Health, for a device nobody looks at.
+ *
+ * This lives in a box on a wall and is expected to run for years. The questions
+ * worth answering from Home Assistant are whether it is still alive, whether it
+ * restarted, and why -- which is exactly what is impossible to find out once it
+ * has already rebooted and cleared its RAM log.
+ */
+static void publish_health(void) {
+    char buf[48];
+    int rssi = 0;
+
+    topic(s_topic, sizeof(s_topic), "health/uptime");
+    snprintf(buf, sizeof(buf), "%lld", (long long)(esp_timer_get_time() / 1000000));
+    pub(s_topic, buf, true);
+
+    topic(s_topic, sizeof(s_topic), "health/heap");
+    snprintf(buf, sizeof(buf), "%" PRIu32, esp_get_free_heap_size());
+    pub(s_topic, buf, true);
+
+    if (wifi_get_rssi(&rssi)) {
+        topic(s_topic, sizeof(s_topic), "health/rssi");
+        snprintf(buf, sizeof(buf), "%d", rssi);
+        pub(s_topic, buf, true);
+    }
+
+    topic(s_topic, sizeof(s_topic), "health/restart");
+    pub(s_topic, diag_reset_reason_name(esp_reset_reason()), true);
+}
 
 static void publish_attributes(const nx8_panel_status_t *st) {
     cJSON *doc = cJSON_CreateObject();
@@ -340,6 +396,7 @@ static void publish_state(const nx8_panel_status_t *st, bool force) {
 
     /* The attribute blob is cheap enough to send whenever anything moved. */
     publish_attributes(st);
+    if (force) publish_health();
 
     s_published = *st;
     s_have_published = true;
@@ -465,6 +522,11 @@ static void on_panel_status(const nx8_panel_status_t *status, void *ctx) {
     if (s_pub_task) xTaskNotifyGive(s_pub_task);
 }
 
+/* How often to resend everything even when nothing has changed. */
+#define REPUBLISH_S 300
+
+static int64_t s_last_full_us;
+
 static void publisher_task(void *arg) {
     for (;;) {
         /* Wake on a status change, and periodically so a reconnect that raced
@@ -506,13 +568,31 @@ static void publisher_task(void *arg) {
             s_last_ota = ota;
         }
 
+        /*
+         * A full republish on a timer as well as on change.
+         *
+         * State topics are retained, so a broker that has them is enough --
+         * until one publish is lost, or the broker is restarted without
+         * persistence, or Home Assistant is rebuilt. Any of those leaves an
+         * alarm panel showing whatever it last happened to hear, indefinitely,
+         * with nothing to correct it: a panel that does not move produces no
+         * further messages. On a device meant to run untouched for years, that
+         * silence is the failure mode, so it costs one sweep every few minutes
+         * to remove it.
+         */
+        int64_t now = esp_timer_get_time();
+        bool due = (now - s_last_full_us) > (int64_t)REPUBLISH_S * 1000000;
+
         bool force = !s_have_published;
-        if (force) {
+        if (force || due) {
             uint32_t before = s_stats.published;
-            publish_discovery();
+            if (force) publish_discovery();
             publish_state(&st, true);
-            ESP_LOGI(TAG, "announced %" PRIu32 " discovery and state topics as %s",
-                     s_stats.published - before, s_cfg.node_id);
+            s_last_full_us = now;
+            if (force) {
+                ESP_LOGI(TAG, "announced %" PRIu32 " discovery and state topics as %s",
+                         s_stats.published - before, s_cfg.node_id);
+            }
         } else if (memcmp(&st, &s_published, sizeof(st)) != 0) {
             publish_state(&st, false);
         }

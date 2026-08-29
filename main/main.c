@@ -28,6 +28,7 @@
 #include "nx8_panel/nx8_panel.h"
 #include "storage/settings.h"
 #include "ui/ui.h"
+#include "ui/ui_backlight.h"
 #include "ui/ui_nav.h"
 #include "wifi/wifi.h"
 
@@ -40,21 +41,6 @@ static const char *TAG = "MAIN";
 static volatile bool s_link_up;
 static bool s_image_on_trial;
 
-static const char *reset_reason_name(esp_reset_reason_t reason) {
-    switch (reason) {
-        case ESP_RST_POWERON:  return "power-on";
-        case ESP_RST_EXT:      return "external reset";
-        case ESP_RST_SW:       return "software restart";
-        case ESP_RST_PANIC:    return "PANIC";
-        case ESP_RST_INT_WDT:  return "interrupt watchdog";
-        case ESP_RST_TASK_WDT: return "task watchdog";
-        case ESP_RST_WDT:      return "watchdog";
-        case ESP_RST_BROWNOUT: return "BROWNOUT";
-        case ESP_RST_DEEPSLEEP: return "deep sleep";
-        case ESP_RST_SDIO:     return "sdio";
-        default:               return "unknown";
-    }
-}
 
 /**
  * Explain the previous run.
@@ -67,7 +53,7 @@ static void report_last_run(void) {
     esp_reset_reason_t reason = esp_reset_reason();
     const esp_app_desc_t *app = esp_app_get_description();
 
-    evlog_add(EVLOG_BOOT, "%s, fw %s", reset_reason_name(reason), app ? app->version : "?");
+    evlog_add(EVLOG_BOOT, "%s, fw %s", diag_reset_reason_name(reason), app ? app->version : "?");
 
     if (esp_core_dump_image_check() == ESP_OK) {
         /* On the heap, not the stack: the summary carries a backtrace array,
@@ -253,6 +239,7 @@ void app_main(void) {
             ESP_LOGE(TAG, "touch unavailable; display is read-only");
         }
         ui_init();
+        ui_backlight_init();
         ui_nav_show_boot();
     }
 

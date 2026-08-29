@@ -12,6 +12,7 @@ idf_component_register(
           "screens/screen_console_setup.c"
           "screens/screen_log.c"
           "screens/screen_wifi_connect.c"
+          "ui_backlight.c"
           "screens/screen_prog_cats.c"
           "screens/screen_user_edit.c"
           "screens/screen_users.c"
@@ -27,6 +28,7 @@ idf_component_register(
           wifi
           storage
           nx8_panel
+          hal_common
           nx8_bus
           diag
           evlog

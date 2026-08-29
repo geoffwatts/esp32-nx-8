@@ -20,3 +20,25 @@ config NX8_CONSOLE_PORT
         on this interface at all.
 
 endmenu
+
+menu "NX-8 display"
+
+config NX8_BACKLIGHT_DIM_S
+    int "Seconds of no touch before the display dims"
+    default 45
+    range 5 3600
+
+config NX8_BACKLIGHT_OFF_S
+    int "Seconds of no touch before the display sleeps (0 to never)"
+    default 180
+    range 0 86400
+    help
+        A panel in a box is lit for nobody most of its life. Sleeping saves the
+        backlight, which is the part of this hardware that wears out.
+
+config NX8_BACKLIGHT_DIM_PCT
+    int "Brightness percent while dimmed"
+    default 15
+    range 1 100
+
+endmenu

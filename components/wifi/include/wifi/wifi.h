@@ -67,6 +67,13 @@ esp_err_t wifi_connect(wifi_connect_cb_t cb);
 
 bool wifi_is_connected(void);
 
+/**
+ * @brief Signal strength of the current association, in dBm.
+ *
+ * @return false when not associated, in which case @p out is untouched.
+ */
+bool wifi_get_rssi(int *out);
+
 /** @brief Current IPv4 address as a string; false if not associated. */
 bool wifi_get_ip(char *out, size_t len);
 

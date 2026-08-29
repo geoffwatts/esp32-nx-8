@@ -1,5 +1,7 @@
 #include "diag/diag.h"
 
+#include "esp_system.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -124,4 +126,20 @@ void diag_log_clear(void) {
     s_len = 0;
     s_dropped = 0;
     portEXIT_CRITICAL(&s_lock);
+}
+
+const char *diag_reset_reason_name(int reason) {
+    switch (reason) {
+        case ESP_RST_POWERON:   return "power-on";
+        case ESP_RST_EXT:       return "external reset";
+        case ESP_RST_SW:        return "software restart";
+        case ESP_RST_PANIC:     return "PANIC";
+        case ESP_RST_INT_WDT:   return "interrupt watchdog";
+        case ESP_RST_TASK_WDT:  return "task watchdog";
+        case ESP_RST_WDT:       return "watchdog";
+        case ESP_RST_BROWNOUT:  return "BROWNOUT";
+        case ESP_RST_DEEPSLEEP: return "deep sleep";
+        case ESP_RST_SDIO:      return "sdio";
+        default:                return "unknown";
+    }
 }

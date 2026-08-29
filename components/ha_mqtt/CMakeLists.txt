@@ -10,6 +10,9 @@ idf_component_register(
           cjson
           nx8_panel
           storage
+          diag
+          wifi
+          esp_timer
           ota
           esp_app_format
           esp_hw_support

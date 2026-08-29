@@ -41,3 +41,12 @@ size_t diag_log_size(void);
 size_t diag_log_dropped(void);
 
 void diag_log_clear(void);
+
+/**
+ * @brief Human-readable name for a reset reason.
+ *
+ * Shared because it is wanted in three places -- the boot log, the event log,
+ * and the health telemetry -- and a device nobody looks at is exactly the one
+ * where "why did it restart" has to be answerable after the fact.
+ */
+const char *diag_reset_reason_name(int reason);

@@ -353,6 +353,14 @@ esp_err_t wifi_connect(const wifi_connect_cb_t cb) {
     return ESP_OK;
 }
 
+bool wifi_get_rssi(int *out) {
+    wifi_ap_record_t ap;
+
+    if (!out || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    *out = ap.rssi;
+    return true;
+}
+
 bool wifi_is_connected(void) { return s_connected; }
 
 bool wifi_get_ip(char *out, size_t len) {

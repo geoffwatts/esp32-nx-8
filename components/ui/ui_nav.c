@@ -16,6 +16,7 @@
 #include "ui/screens/screen_panel.h"
 #include "ui/screens/screen_settings.h"
 #include "ui/screens/screen_wifi_connect.h"
+#include "ui/ui_backlight.h"
 #include "ui/screens/screen_prog_cats.h"
 #include "ui/screens/screen_user_edit.h"
 #include "ui/screens/screen_users.h"
@@ -123,6 +124,12 @@ static void screen_switch(const ui_screen_t *next, const char *arg) {
 }
 
 void ui_nav_dispatch_status(const nx8_panel_status_t *status) {
+    /*
+     * A panel in alarm holds the screen lit. It is the one moment the display
+     * has to be readable without anybody having touched it first.
+     */
+    ui_backlight_alert(status && (status->alarm || status->siren));
+
     bool locked = lvgl_port_lock(0);
     if (current_screen && current_screen->on_status) {
         current_screen->on_status(status);
