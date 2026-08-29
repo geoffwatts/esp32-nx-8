@@ -326,6 +326,9 @@ static esp_err_t setting_value(const nx8_setting_t *set, char *outbuf) {
 
     if (err != ESP_OK) return err;
     if (set->segment < 1 || set->segment > loc.segments) return ESP_ERR_INVALID_SIZE;
+    /* A long location whose continuation did not arrive: better to say so than
+     * to read past what was fetched and print it as a value. */
+    if (set->segment > loc.have) return ESP_ERR_NOT_FINISHED;
 
     uint8_t cur = loc.data[set->segment - 1];
     if (set->bit) {

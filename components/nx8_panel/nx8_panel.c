@@ -1356,10 +1356,33 @@ esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *o
     if (!s_prog_reply_valid) return ESP_ERR_INVALID_RESPONSE;
     if (s_prog_reply.location != location) return ESP_ERR_INVALID_RESPONSE;
 
-    /* The panel answered a programming read, so it is in programming mode.
-     * Nothing else establishes that, and the exit key is unsafe without it. */
     s_prog_active = true;
     *out = s_prog_reply;
+
+    /*
+     * A location longer than one window arrives in two messages. Without the
+     * second, segments 9 and up were read from past the end of the buffer and
+     * reported as though they were data -- location 40's fourteen segments
+     * showed three bytes of the neighbouring location as timer values.
+     */
+    if (out->segments > NX8_PROG_WINDOW) {
+        uint8_t cont[2] = {(uint8_t)(NX8_PROG_CONT | (module & 0x1f)), location};
+
+        s_prog_reply_valid = false;
+        xSemaphoreTake(s_prog_done, 0);
+        if (prog_queue(0xa0, cont, sizeof(cont)) == ESP_OK &&
+            xSemaphoreTake(s_prog_done, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) == pdTRUE &&
+            s_prog_reply_valid && s_prog_reply.location == location) {
+            int want = out->segments - NX8_PROG_WINDOW;
+            if (want > NX8_PROG_WINDOW) want = NX8_PROG_WINDOW;
+            for (int i = 0; i < want; i++) {
+                out->data[NX8_PROG_WINDOW + i] = s_prog_reply.data[i];
+            }
+            out->have = NX8_PROG_WINDOW + want;
+        } else {
+            ESP_LOGW(TAG, "location %u: no continuation, segments 9+ unknown", location);
+        }
+    }
     return ESP_OK;
 }
 

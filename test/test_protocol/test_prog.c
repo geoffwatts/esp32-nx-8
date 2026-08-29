@@ -160,3 +160,39 @@ void test_ordinary_locations_are_not_locked(void) {
         TEST_ASSERT_FALSE(nx8_prog_location_locked(open[i]));
     }
 }
+
+/*
+ * A window is eight bytes; a location may declare more segments than that.
+ * Reading segment 9 out of an eight-byte array reported whatever followed it
+ * as a value -- location 40's fourteen segments printed three bytes of the
+ * neighbouring location as plausible-looking timer settings.
+ */
+void test_parse_records_how_much_was_fetched(void) {
+    nx8_prog_location_t loc;
+    TEST_ASSERT_TRUE(nx8_prog_parse(LOC38, sizeof(LOC38), &loc));
+    TEST_ASSERT_EQUAL_INT(NX8_PROG_WINDOW, loc.have);
+    TEST_ASSERT_TRUE(loc.have <= NX8_PROG_MAX_SEGMENTS);
+}
+
+/* Location 40 declares fourteen segments in three bits of its descriptor
+ * (0x2d: type 2, count 13+1), which is more than one window holds. */
+void test_a_long_location_declares_more_than_one_window(void) {
+    /* c0 e0 08 | 00 28 2d 1e 05 3c 08 00 05 05 0f */
+    static const uint8_t LOC40[] = {0x00, 0x28, 0x2d, 0x1e, 0x05, 0x3c, 0x08,
+                                    0x00, 0x05, 0x05, 0x0f};
+    nx8_prog_location_t loc;
+
+    TEST_ASSERT_TRUE(nx8_prog_parse(LOC40, sizeof(LOC40), &loc));
+    TEST_ASSERT_EQUAL_INT(14, loc.segments);
+    TEST_ASSERT_EQUAL_INT(NX8_PROG_WINDOW, loc.have);
+    TEST_ASSERT_TRUE(loc.segments > loc.have); /* needs a continuation */
+    TEST_ASSERT_TRUE(loc.segments <= NX8_PROG_MAX_SEGMENTS);
+}
+
+/* Editing must stay inside the location's own segments regardless. */
+void test_set_segment_still_refuses_past_the_window(void) {
+    nx8_prog_location_t loc;
+    TEST_ASSERT_TRUE(nx8_prog_parse(LOC23, sizeof(LOC23), &loc));
+    TEST_ASSERT_FALSE(nx8_prog_set_segment(&loc, NX8_PROG_WINDOW, 1));
+    TEST_ASSERT_FALSE(nx8_prog_set_segment(&loc, NX8_PROG_MAX_SEGMENTS, 1));
+}

@@ -193,6 +193,7 @@ bool nx8_prog_parse(const uint8_t *payload, int len, nx8_prog_location_t *out) {
     out->segments = (payload[2] & 0x0f) + 1;
 
     for (int i = 0; i < NX8_PROG_WINDOW; i++) out->data[i] = payload[3 + i];
+    out->have = NX8_PROG_WINDOW;
     return true;
 }
 

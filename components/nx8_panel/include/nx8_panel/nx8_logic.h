@@ -165,6 +165,11 @@ static inline bool nx8_prog_location_locked(uint8_t location) {
 /** Data bytes a location reply carries. The panel always sends eight. */
 #define NX8_PROG_WINDOW 8
 
+/* Locations longer than one window are fetched in two: the panel answers a
+ * second request with the continuation flag set. Fourteen segments is the
+ * longest the NX-6V2 documents (location 40). */
+#define NX8_PROG_MAX_SEGMENTS 16
+
 /** Message flags, in the byte after the type and source. */
 #define NX8_PROG_READ  0x00 /*!< a read request, and the reply to one */
 #define NX8_PROG_WRITE 0x20 /*!< store this window */
@@ -182,7 +187,8 @@ typedef struct {
     uint8_t flags;
     nx8_prog_type_t type;
     int segments; /*!< how many of the window bytes belong to this location */
-    uint8_t data[NX8_PROG_WINDOW];
+    uint8_t data[NX8_PROG_MAX_SEGMENTS];
+    int have; /*!< bytes of data actually fetched */
 } nx8_prog_location_t;
 
 /**
