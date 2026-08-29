@@ -55,6 +55,19 @@ void ui_nav_show_mqtt_setup(void);
 
 void ui_nav_show_code_setup(void);
 
+/**
+ * Panel programming: the manual's own groups, then the settings in one, then
+ * one value.
+ *
+ * No code is asked for anywhere in here. The go-to-program code gates the
+ * keypad, not the bus -- this device reads and writes the panel's
+ * configuration without it -- so a prompt would only be theatre. What stands
+ * in its place is that this screen is inside the panel box.
+ */
+void ui_nav_show_prog_cats(void);
+void ui_nav_show_prog_list(void);
+void ui_nav_show_prog_edit(void);
+
 /** Bus counters, the trace toggle, and a way into the log. */
 void ui_nav_show_diagnostics(void);
 

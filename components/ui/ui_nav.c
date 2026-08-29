@@ -16,6 +16,9 @@
 #include "ui/screens/screen_panel.h"
 #include "ui/screens/screen_settings.h"
 #include "ui/screens/screen_wifi_connect.h"
+#include "ui/screens/screen_prog_cats.h"
+#include "ui/screens/screen_prog_edit.h"
+#include "ui/screens/screen_prog_list.h"
 #include "ui/screens/screen_wifi_list.h"
 #include "ui/screens/screen_wifi_password.h"
 #include "ui/ui_screen.h"
@@ -27,7 +30,13 @@ static const ui_screen_t *current_screen;
 
 /* Shallow navigation history. Four is more than the UI is deep, and dropping
  * the oldest is better than refusing to move. */
-#define NAV_DEPTH 4
+/*
+ * Deep enough for the longest path there is: panel, settings, programming
+ * groups, the settings in one, and the editor. At four, backing out of a value
+ * lost the panel from the bottom of the stack and dropped you there anyway --
+ * which looked the same until the day it did not.
+ */
+#define NAV_DEPTH 6
 static const ui_screen_t *nav_stack[NAV_DEPTH];
 static int nav_depth;
 
@@ -151,6 +160,10 @@ static void screen_open(const ui_screen_t *next, const char *arg) {
 void ui_nav_show_boot(void) { screen_switch(&screen_boot, NULL); }
 
 void ui_nav_show_wifi_list(void) { screen_open(&screen_wifi_list, NULL); }
+
+void ui_nav_show_prog_cats(void) { screen_open(&screen_prog_cats, NULL); }
+void ui_nav_show_prog_list(void) { screen_open(&screen_prog_list, NULL); }
+void ui_nav_show_prog_edit(void) { screen_open(&screen_prog_edit, NULL); }
 
 void ui_nav_restart_wifi_setup(void) {
     /* Picking a network again after a failed attempt is a restart, not a
