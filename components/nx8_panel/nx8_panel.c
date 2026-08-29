@@ -1515,6 +1515,43 @@ esp_err_t nx8_user_write(uint8_t user, const char *code) {
     return ESP_OK;
 }
 
+/* ------------------------------------------------------------ zone bypass */
+
+/* The Bypass key, and the message that follows it carrying the zone. Captured
+ * from a keypad: `d1 08 01` to enter bypass mode, `d2 <zone-1>` per zone, then
+ * `d1 08 01` again to leave. */
+#define NX8_BTN_BYPASS 0x08
+
+esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
+    uint8_t enter[2] = {NX8_BTN_BYPASS, 0x01};
+    uint8_t pick[1];
+
+    if (zone < 1 || zone > nx8_panel_zone_count()) return ESP_ERR_INVALID_ARG;
+
+    nx8_panel_status_t st;
+    nx8_panel_get_status(&st);
+    bool now = (st.zones_bypassed & ((uint64_t)1 << (zone - 1))) != 0;
+    if (now == bypassed) return ESP_OK; /* a toggle sent here would undo it */
+
+    pick[0] = (uint8_t)(zone - 1);
+
+    ESP_RETURN_ON_ERROR(prog_queue(0xd1, enter, sizeof(enter)), TAG, "bypass mode");
+    ESP_RETURN_ON_ERROR(prog_queue(0xd2, pick, sizeof(pick)), TAG, "zone");
+    ESP_RETURN_ON_ERROR(prog_queue(0xd1, enter, sizeof(enter)), TAG, "leave");
+
+    evlog_add(EVLOG_BUS, "zone %u %s", zone, bypassed ? "bypassed" : "unbypassed");
+
+    /* Confirm from the panel's own bitmap rather than from having transmitted:
+     * the status message is the only thing that actually says it took. */
+    for (int i = 0; i < 20; i++) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        nx8_panel_get_status(&st);
+        now = (st.zones_bypassed & ((uint64_t)1 << (zone - 1))) != 0;
+        if (now == bypassed) return ESP_OK;
+    }
+    return ESP_ERR_INVALID_RESPONSE;
+}
+
 const char *nx8_panel_error_text(esp_err_t err) {
     switch (err) {
         case ESP_OK:                 return "OK";

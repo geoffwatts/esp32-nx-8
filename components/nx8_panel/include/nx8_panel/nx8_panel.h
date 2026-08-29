@@ -293,3 +293,17 @@ esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out);
  * @param code  four or six digits, or NULL/empty to delete the user.
  */
 esp_err_t nx8_user_write(uint8_t user, const char *code);
+
+/* ------------------------------------------------------------ zone bypass */
+
+/**
+ * Bypass or unbypass one zone.
+ *
+ * The panel has no separate unbypass: `0xd2 <zone-1>` toggles, the way the
+ * Bypass key does at a keypad. So this reads the bypass bitmap first and sends
+ * nothing when the zone is already where it was asked to be -- otherwise
+ * "bypass this" applied twice would quietly unbypass it.
+ *
+ * @param zone 1-based, as the keypad and the panel's own LEDs number them.
+ */
+esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed);

@@ -99,6 +99,7 @@ static void cmd_help(bool authed) {
     out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
     out("  en                  configuration mode, grouped as the manual groups it\r\n");
+    out("  bypass <zone> / unbypass <zone>\r\n");
     out("  user list|get|set|delete    read and change user codes\r\n");
     out("  config [text]       search settings by name\r\n");
     out("  config get <name>   read one setting\r\n");
@@ -688,6 +689,19 @@ static void handle_line(char *line, session_t *ses) {
             ses->config = true;
             ses->category = -1;
             out("%s configuration. '?' lists the groups.\r\n", nx8_model_name(model));
+        }
+    } else if (!strcmp(cmd, "bypass") || !strcmp(cmd, "unbypass")) {
+        bool want = !strcmp(cmd, "bypass");
+        if (argc < 2) {
+            out("usage: %s <zone>\r\n", cmd);
+        } else {
+            int z = atoi(argv[1]);
+            esp_err_t err = nx8_zone_bypass((uint8_t)z, want);
+            if (err == ESP_OK) {
+                out("zone %d %s\r\n", z, want ? "bypassed" : "not bypassed");
+            } else {
+                out("failed: %s\r\n", esp_err_to_name(err));
+            }
         }
     } else if (!strcmp(cmd, "unlock")) {
         /*
