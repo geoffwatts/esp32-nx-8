@@ -17,9 +17,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/*
+ * Every panel that speaks this bus. They all take the same keypads, which is
+ * what makes them reachable; what differs is what the locations mean.
+ *
+ * The V2 panels share the NX-6V2's map -- every location their manuals document
+ * agrees with it -- so they use its table. The original family does not agree
+ * even with itself: an NX-8 and an NX-8E disagree about 34 locations, almost
+ * all of them sized per zone or per partition, which is exactly what differs
+ * between a four-zone panel and a sixteen-zone one.
+ */
 typedef enum {
     NX8_MODEL_NX6V2 = 0,
     NX8_MODEL_NX8,
+    NX8_MODEL_NX4,
+    NX8_MODEL_NX6,
+    NX8_MODEL_NX8E,
+    NX8_MODEL_NX4V2,
+    NX8_MODEL_NX8V2,
+    NX8_MODEL_COUNT,
 } nx8_model_t;
 
 typedef struct {

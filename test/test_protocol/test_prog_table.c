@@ -51,6 +51,53 @@ void test_known_nx6v2_locations(void) {
 }
 
 /* The whole reason the tables are separate. */
+/* Every panel this firmware claims to describe must actually have a table. */
+void test_all_panels_have_tables(void) {
+    for (int m = 0; m < NX8_MODEL_COUNT; m++) {
+        int n;
+        nx8_prog_table((nx8_model_t)m, &n);
+        TEST_ASSERT_GREATER_THAN_INT_MESSAGE(20, n, "a panel has no locations");
+        TEST_ASSERT_GREATER_THAN_INT(3, nx8_category_count((nx8_model_t)m));
+        TEST_ASSERT_NOT_NULL(nx8_model_name((nx8_model_t)m));
+    }
+}
+
+/*
+ * The original family does not share a map even with itself: an NX-8 and an
+ * NX-8E disagree about 34 locations, almost all of them sized per zone or per
+ * partition. Reading one with the other's table mislabels those.
+ */
+void test_the_original_family_panels_differ(void) {
+    const nx8_prog_desc_t *a = nx8_prog_describe(NX8_MODEL_NX8, 90);
+    const nx8_prog_desc_t *b = nx8_prog_describe(NX8_MODEL_NX8E, 90);
+
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    TEST_ASSERT_NOT_EQUAL(a->segments, b->segments);
+}
+
+/* The V2 panels share the NX-6V2's map and therefore its table. */
+void test_the_v2_panels_share_one_map(void) {
+    int a, b, c;
+    const nx8_prog_desc_t *t6 = nx8_prog_table(NX8_MODEL_NX6V2, &a);
+    const nx8_prog_desc_t *t4 = nx8_prog_table(NX8_MODEL_NX4V2, &b);
+    const nx8_prog_desc_t *t8 = nx8_prog_table(NX8_MODEL_NX8V2, &c);
+
+    TEST_ASSERT_EQUAL_INT(a, b);
+    TEST_ASSERT_EQUAL_INT(a, c);
+    TEST_ASSERT_EQUAL_PTR(t6, t4);
+    TEST_ASSERT_EQUAL_PTR(t6, t8);
+}
+
+/* Every panel's name parses back to itself. */
+void test_every_panel_name_round_trips(void) {
+    for (int m = 0; m < NX8_MODEL_COUNT; m++) {
+        nx8_model_t got;
+        TEST_ASSERT_TRUE(nx8_model_from_string(nx8_model_name((nx8_model_t)m), &got));
+        TEST_ASSERT_EQUAL_INT(m, got);
+    }
+}
+
 void test_the_two_panels_disagree(void) {
     int n6, n8;
     nx8_prog_table(NX8_MODEL_NX6V2, &n6);

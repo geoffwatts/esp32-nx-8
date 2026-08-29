@@ -174,38 +174,35 @@ def emit(name, rows):
     print("#endif")
 
 
+SEG_SPLIT = {
+    "nx6": r"(?m)^(?=Location \d+)",
+    "nx8": r"(?mi)^(?=\s*LOCATION \d+)",
+    "column": r"(?mi)^(?=\s*LOCATION \d+)",
+    "leader": r"(?mi)^(?=\s*LOCATION \d+)",
+}
+
+
 if __name__ == "__main__":
-    nx6_text = open("/tmp/nx6.txt", errors="replace").read()
-    nx8_text = open("/tmp/nx8.txt", errors="replace").read()
+    _loc.PARSERS.update({"nx6": _loc.parse_nx6, "nx8": _loc.parse_nx8,
+                         "column": _loc.parse_column, "leader": _loc.parse_leader})
 
-    c6, c8 = [], []
-    nx6 = build("nx6v2", nx6_text,
-                _loc.parse_bits(nx6_text, r"(?m)^(?=Location \d+)"),
-                numeric_segments(nx6_text, r"(?m)^(?=Location \d+)"),
-                _loc.expand_ranges(_loc.RANGES_NX6V2, _loc.parse_nx6(nx6_text)),
-                _loc.parse_categories(nx6_text), c6)
-    nx8 = build("nx8", nx8_text,
-                _loc.parse_bits(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
-                numeric_segments(nx8_text, r"(?mi)^(?=\s*LOCATION \d+)"),
-                _loc.expand_ranges(_loc.RANGES_NX8, _loc.parse_nx8(nx8_text)),
-                _loc.parse_categories(nx8_text), c8)
+    for panel in _loc.PANELS:
+        key, name, path, parser, family = panel
+        text, descs, bits, cats = _loc.load(panel)
 
-    if "--stats" in sys.argv:
-        for nm, rows in (("NX-6V2", nx6), ("NX-8", nx8)):
-            b = sum(1 for r in rows if r[2])
-            print("%s: %d settings (%d bits, %d numeric)" % (nm, len(rows), b, len(rows) - b),
-                  file=sys.stderr)
-        print("\nsample:", file=sys.stderr)
-        for r in nx6[:6] + [r for r in nx6 if r[2] == 0][:6]:
-            print("  %-26s loc %3d seg %-2d %s" %
-                  (r[5], r[0], r[1], ("bit %d" % r[2]) if r[2] else "%d-%d" % (r[3], r[4])),
-                  file=sys.stderr)
-        sys.exit(0)
+        order = []
+        rows = build(key, text, bits, numeric_segments(text, SEG_SPLIT[parser]),
+                     descs, cats, order)
 
-    emit_cats("s_cat_nx6v2", c6)
-    print()
-    emit("s_set_nx6v2", nx6)
-    print()
-    emit_cats("s_cat_nx8", c8)
-    print()
-    emit("s_set_nx8", nx8)
+        print("#if %s" % _loc.guard_for(key))
+        print("static const char *const s_cat_%s[] = {" % key)
+        for c in order:
+            print('    "%s",' % c.replace('"', "'"))
+        print("};")
+        print("static const nx8_setting_t s_set_%s[] = {" % key)
+        for loc, seg, bit, lo, hi, cat, sl, txt in rows:
+            print('    {%3d, %2d, %d, %3d, %3d, %2d, "%s", "%s"},'
+                  % (loc, seg, bit, lo, hi, cat, sl, txt.replace('"', "'")))
+        print("};")
+        print("#endif")
+        print()

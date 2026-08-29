@@ -150,6 +150,11 @@ void test_set_segment_still_refuses_past_the_window(void);
 void test_the_master_user_slot_is_locked(void);
 void test_ordinary_user_slots_are_not_locked(void);
 
+void test_all_panels_have_tables(void);
+void test_the_original_family_panels_differ(void);
+void test_the_v2_panels_share_one_map(void);
+void test_every_panel_name_round_trips(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -248,6 +253,10 @@ int main(void) {
     RUN_TEST(test_table_matches_what_the_panel_reported);
     RUN_TEST(test_known_nx6v2_locations);
     RUN_TEST(test_the_two_panels_disagree);
+    RUN_TEST(test_all_panels_have_tables);
+    RUN_TEST(test_the_original_family_panels_differ);
+    RUN_TEST(test_the_v2_panels_share_one_map);
+    RUN_TEST(test_every_panel_name_round_trips);
     RUN_TEST(test_every_entry_is_plausible);
     RUN_TEST(test_table_is_sorted_and_unique);
     RUN_TEST(test_unknown_locations_return_null);

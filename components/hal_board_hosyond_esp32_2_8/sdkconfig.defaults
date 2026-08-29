@@ -49,3 +49,4 @@ CONFIG_NX8_LOG_RING_BYTES=32768
 # ~28 KB and describe a different location map, which is of no use unless the
 # panel on the other end actually is one. Set this to y to put them back.
 CONFIG_NX8_TABLE_NX8=n
+# Enable the one that matches your panel; see components/nx8_panel/Kconfig.

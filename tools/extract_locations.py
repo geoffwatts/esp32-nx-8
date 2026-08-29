@@ -34,6 +34,25 @@ def count(word):
     return WORDS.get(word)
 
 
+# Every panel that speaks this bus, and how its manual is typeset.
+#
+# The maps are not interchangeable. Within the original family an NX-8 and an
+# NX-8E disagree about 34 locations, and an NX-4 about 12 -- almost all of them
+# sized per zone or per partition, which is exactly what differs between a
+# four-zone panel and a sixteen-zone one. The V2 manuals that document a shared
+# location agree with the NX-6V2 on every one of them, but they document far
+# fewer, so the NX-6V2's own manual is the better source for that family.
+#
+#   (key, display name, text file, parser, family)
+PANELS = [
+    ("nx4",   "NX-4",   "docs/manuals/txt/NX-4.txt",   "nx8",    "original"),
+    ("nx6",   "NX-6",   "docs/manuals/txt/NX-6.txt",   "column", "original"),
+    ("nx8",   "NX-8",   "/tmp/nx8.txt",                "nx8",    "original"),
+    ("nx8e",  "NX-8E",  "docs/manuals/txt/NX-8E.txt",  "nx8",    "original"),
+    ("nx6v2", "NX-6V2", "/tmp/nx6.txt",                "nx6",    "v2"),
+]
+
+
 def kind(text):
     """0 = feature-selection bitmap, 2 = numerical, matching the wire."""
     t = text.lower()
@@ -63,6 +82,40 @@ def parse_nx8(text):
         if n is None or k is None:
             continue
         out.setdefault(loc, (clean(name), n, k))
+    return out
+
+
+def parse_column(text):
+    """NX-6: a column table.
+
+        LOCATION 4   EVENTS REPORTED TO PHONE # 1   2 segments, feature selection
+    """
+    out = {}
+    pat = re.compile(r"^\s*LOCATION\s+(\d+)\s{2,}(\S.*?)\s{2,}(\d+)\s+segments?,\s*(\w+)",
+                     re.M | re.I)
+    for m in pat.finditer(text):
+        n, k = int(m.group(3)), kind(m.group(4))
+        if k is None:
+            continue
+        out.setdefault(int(m.group(1)), (clean(m.group(2)), n, k))
+    return out
+
+
+def parse_leader(text):
+    """NX-4V2 and NX-8V2: a dot-leader index.
+
+        L  23  PARTITION 1, FEATURE & REPORT SELECTIONS  5......... feature select
+
+    Their worksheet pages use the same "L <n>" opener for a table of defaults,
+    which has no leader dots and is skipped by requiring them.
+    """
+    out = {}
+    pat = re.compile(r"^\s*L\s+(\d+)\s{2,}([A-Z][^.]*?)\s{2,}(\d+)\s*\.{2,}\s*(\w+)", re.M)
+    for m in pat.finditer(text):
+        n, k = int(m.group(3)), kind(m.group(4))
+        if k is None:
+            continue
+        out.setdefault(int(m.group(1)), (clean(m.group(2)), n, k))
     return out
 
 
@@ -309,38 +362,175 @@ def shared_zone_bits(text):
     return out
 
 
+PARSERS = {}
+
+
+# Only the NX-6V2 manual has a contents page that groups locations into named
+# ranges. The rest name every location individually, which without a fallback
+# turns into 134 groups of one for the NX-8E -- a list nobody can use.
+#
+# The numbering is broadly parallel across the whole line: the NX-8 manual's own
+# prose points at location 23 for features, 37 for siren and 40 for timers, the
+# same places the NX-6V2 puts them. So the NX-6V2's grouping is inherited where
+# a manual supplies none. It is an approximation, and it only decides which
+# heading a setting appears under -- the location, segment, type and range each
+# setting carries all come from that panel's own manual.
+def categories_for(text, fallback):
+    own = parse_categories(text)
+    return own if len(own) > 6 else fallback
+
+
+def load(panel):
+    """(descriptors, bits, categories) for one panel."""
+    key, name, path, parser, family = panel
+    text = open(path, errors="replace").read()
+    descs = PARSERS[parser](text)
+    if key == "nx6v2":
+        descs = expand_ranges(RANGES_NX6V2, descs)
+    cats = categories_for(text, _NX6V2_CATEGORIES)
+    return text, descs, parse_bits(text, BIT_SPLIT[parser]), cats
+
+
+_NX6V2_CATEGORIES = []
+
+
+BIT_SPLIT = {
+    "nx6": r"(?m)^(?=Location \d+)",
+    "nx8": r"(?mi)^(?=\s*LOCATION \d+)",
+    "column": r"(?mi)^(?=\s*LOCATION \d+)",
+    "leader": r"(?mi)^(?=\s*LOCATION \d+)",
+}
+
+
+def guard_for(key):
+    return "CONFIG_NX8_TABLE_%s" % key.upper()
+
+
 if __name__ == "__main__":
-    t6 = open("/tmp/nx6.txt", errors="replace").read()
-    t8 = open("/tmp/nx8.txt", errors="replace").read()
-    nx6 = expand_ranges(RANGES_NX6V2, parse_nx6(t6))
-    nx8 = expand_ranges(RANGES_NX8, parse_nx8(t8))
+    _NX6V2_CATEGORIES.extend(
+        parse_categories(open("/tmp/nx6.txt", errors="replace").read()))
+    PARSERS.update({"nx6": parse_nx6, "nx8": parse_nx8,
+                    "column": parse_column, "leader": parse_leader})
 
-    if "--stats" in sys.argv:
-        print("NX-6V2: %d locations" % len(nx6), file=sys.stderr)
-        print("NX-8  : %d locations" % len(nx8), file=sys.stderr)
-        both = set(nx6) & set(nx8)
-        differ = [l for l in sorted(both) if nx6[l][0].lower() != nx8[l][0].lower()]
-        print("shared: %d, of which %d have different names" % (len(both), len(differ)),
-              file=sys.stderr)
-        for l in differ[:12]:
-            print("   %3d  NX-6V2 %-34s | NX-8 %s" % (l, nx6[l][0][:34], nx8[l][0][:34]),
-                  file=sys.stderr)
-        sys.exit(0)
+    for panel in PANELS:
+        key, name, path, parser, family = panel
+        text, descs, bits, cats = load(panel)
 
-    emit("s_desc_nx6v2", nx6)
-    print()
-    emit("s_desc_nx8", nx8)
-    print()
-    emit_bits("s_bits_nx6v2", parse_bits(t6, r"(?m)^(?=Location \d+)"))
-    print()
-    emit_bits("s_bits_nx8", parse_bits(t8, r"(?mi)^(?=\s*LOCATION \d+)"))
-    print()
-    # One copy, shared by every odd location in 110-169. Expanding it per
-    # location would be thirty copies of the same forty strings.
-    z = shared_zone_bits(t6)
+        print("#if %s" % guard_for(key))
+        print("static const nx8_prog_desc_t s_desc_%s[] = {" % key)
+        for loc in sorted(descs):
+            nm, n, k = descs[loc]
+            print('    {%3d, %2d, %d, "%s"},' % (loc, n, k, nm[:38].replace('"', "'")))
+        print("};")
+
+        print("static const nx8_prog_bit_t s_bits_%s[] = {" % key)
+        for (loc, seg, bit) in sorted(bits):
+            print('    {%3d, %d, %d, "%s"},'
+                  % (loc, seg, bit, bits[(loc, seg, bit)].replace('"', "'")))
+        print("};")
+        print("#endif")
+        print()
+
+    # The five segments of zone-type attributes, printed once by the NX-6V2
+    # manual and applied by it to every odd location in 110-169.
+    z = shared_zone_bits(open("/tmp/nx6.txt", errors="replace").read())
     print("#if CONFIG_NX8_TABLE_NX6V2")
     print("static const nx8_prog_bit_t s_bits_zone_type[] = {")
     for (seg, bit) in sorted(z):
         print('    {  0, %d, %d, "%s"},' % (seg, bit, z[(seg, bit)].replace('"', "'")))
     print("};")
     print("#endif")
+
+    # Accessors, generated so they cannot drift from the panel list above.
+    print()
+    print("/* Which table each model uses. The V2 panels share the NX-6V2's. */")
+    print("static const char *const s_model_names[NX8_MODEL_COUNT] = {")
+    for label in ("NX-6V2", "NX-8", "NX-4", "NX-6", "NX-8E", "NX-4V2", "NX-8V2"):
+        print('    "%s",' % label)
+    print("};")
+    print()
+    print("const char *nx8_model_name(nx8_model_t model) {")
+    print("    if (model < 0 || model >= NX8_MODEL_COUNT) return \"?\";")
+    print("    return s_model_names[model];")
+    print("}")
+
+    # model -> table key. NX-4V2 and NX-8V2 fall through to the NX-6V2 tables.
+    MAP = [("NX8_MODEL_NX6V2", "nx6v2"), ("NX8_MODEL_NX8", "nx8"),
+           ("NX8_MODEL_NX4", "nx4"), ("NX8_MODEL_NX6", "nx6"),
+           ("NX8_MODEL_NX8E", "nx8e"), ("NX8_MODEL_NX4V2", "nx6v2"),
+           ("NX8_MODEL_NX8V2", "nx6v2")]
+
+    for fn, ret, arr, extra in (
+            ("nx8_prog_table", "const nx8_prog_desc_t *", "s_desc", "int *count"),
+            ("nx8_settings", "const nx8_setting_t *", "s_set", "int *count")):
+        print()
+        print("%s%s(nx8_model_t model, %s) {" % (ret, fn, extra))
+        for enum, key in MAP:
+            print("#if %s" % guard_for(key))
+            print("    if (model == %s) {" % enum)
+            print("        *count = (int)(sizeof(%s_%s) / sizeof(%s_%s[0]));"
+                  % (arr, key, arr, key))
+            print("        return %s_%s;" % (arr, key))
+            print("    }")
+            print("#endif")
+        print("    (void)model;")
+        print("    *count = 0;")
+        print("    return NULL;")
+        print("}")
+
+    print()
+    print("int nx8_category_count(nx8_model_t model) {")
+    for enum, key in MAP:
+        print("#if %s" % guard_for(key))
+        print("    if (model == %s) return (int)(sizeof(s_cat_%s) / sizeof(s_cat_%s[0]));"
+              % (enum, key, key))
+        print("#endif")
+    print("    (void)model;")
+    print("    return 0;")
+    print("}")
+
+    print()
+    print("const char *nx8_category(nx8_model_t model, int index) {")
+    print("    if (index < 0 || index >= nx8_category_count(model)) return NULL;")
+    for enum, key in MAP:
+        print("#if %s" % guard_for(key))
+        print("    if (model == %s) return s_cat_%s[index];" % (enum, key))
+        print("#endif")
+    print("    return NULL;")
+    print("}")
+
+    print()
+    print("const char *nx8_prog_bit_name(nx8_model_t model, uint8_t location, int segment,")
+    print("                              int bit) {")
+    print("    const nx8_prog_bit_t *t = NULL;")
+    print("    int n = 0;")
+    for enum, key in MAP:
+        print("#if %s" % guard_for(key))
+        print("    if (model == %s) {" % enum)
+        print("        t = s_bits_%s;" % key)
+        print("        n = (int)(sizeof(s_bits_%s) / sizeof(s_bits_%s[0]));" % (key, key))
+        print("    }")
+        print("#endif")
+    print("    for (int i = 0; i < n; i++) {")
+    print("        if (t[i].location == location && t[i].segment == segment &&")
+    print("            t[i].bit == bit) {")
+    print("            return t[i].name;")
+    print("        }")
+    print("    }")
+    print("#if CONFIG_NX8_TABLE_NX6V2")
+    print("    /* Zone type characteristics: five segments the NX-6V2 manual prints")
+    print("     * once and applies to every odd location in 110-169. */")
+    print("    if ((model == NX8_MODEL_NX6V2 || model == NX8_MODEL_NX4V2 ||")
+    print("         model == NX8_MODEL_NX8V2) &&")
+    print("        location >= 111 && location <= 169 && (location & 1)) {")
+    print("        int zn = (int)(sizeof(s_bits_zone_type) / sizeof(s_bits_zone_type[0]));")
+    print("        for (int i = 0; i < zn; i++) {")
+    print("            if (s_bits_zone_type[i].segment == segment &&")
+    print("                s_bits_zone_type[i].bit == bit) {")
+    print("                return s_bits_zone_type[i].name;")
+    print("            }")
+    print("        }")
+    print("    }")
+    print("#endif")
+    print("    return NULL;")
+    print("}")

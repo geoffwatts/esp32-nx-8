@@ -1,29 +1,34 @@
 menu "NX-8 panel"
 
-comment "Programming tables are compiled per panel family."
+comment "Programming tables are compiled per panel."
+comment "A device talks to one panel; the rest are ~30-50 KB each."
 
 config NX8_TABLE_NX6V2
-    bool "Include the NX-6V2 / V2-family programming tables"
+    bool "NX-6V2 (also covers NX-4V2 and NX-8V2)"
     default y
     help
-        Location names, segment shapes, feature-bit meanings and named
-        settings for the NX-6V2. Roughly 50 KB of flash.
-
-        The V2 panels (NX-4V2, NX-6V2, NX-8V2) share a location map that
-        differs from the original NX-4/NX-6/NX-8/NX-8E map: location 23 has
-        five segments on a V2 and three on an NX-4. Selecting the wrong one
-        mislabels every setting, so include the family you actually have.
-
-        With this off, arming, disarming, zone status and raw location
-        read/write all still work -- only the names and ranges go away.
+        The V2 family shares one location map: every location the NX-4V2 and
+        NX-8V2 manuals document agrees with the NX-6V2, and the NX-6V2's own
+        manual is far more complete, so all three use this table.
 
 config NX8_TABLE_NX8
-    bool "Include the NX-8 / original-family programming tables"
-    default y
-    help
-        The same for the original NX-8. Roughly 30 KB of flash.
+    bool "NX-8"
+    default n
 
-        Turn this off on a board that is only ever going to talk to a V2
-        panel; the 4 MB ESP32 build is the one that notices.
+config NX8_TABLE_NX8E
+    bool "NX-8E"
+    default n
+
+config NX8_TABLE_NX6
+    bool "NX-6"
+    default n
+
+config NX8_TABLE_NX4
+    bool "NX-4"
+    default n
+    help
+        The original family does not share a map, even with itself: an NX-8 and
+        an NX-8E disagree about 34 locations and an NX-4 about 12, almost all of
+        them sized per zone or per partition. Enable the one you have.
 
 endmenu

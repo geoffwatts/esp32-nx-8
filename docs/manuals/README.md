@@ -37,18 +37,61 @@ the table and complains when they disagree.
 
 ## Extraction status
 
-| Manual | Locations extracted | Notes |
-|---|---|---|
-| NX-6V2 | 142 | shipped; verified against hardware |
-| NX-8 | 105 | shipped |
-| NX-8E | 161 | extractable, not yet built into a table |
-| NX-4 | 65 | extractable, not yet built into a table |
-| NX-6 | 0 | column layout; needs a parser variant |
-| NX-4V2, NX-8V2 | 0 | table layout that `pdftotext` scrambles |
+Every panel has a table. `tools/regen_tables.sh` rebuilds them from the
+extracted text in `txt/`, which is vendored alongside the PDFs because
+`pdftotext` output shifts between versions, and a table you cannot reproduce is
+not generated -- it is hand-written with extra steps.
 
-Only the NX-6V2 table has been checked against a real panel, by comparing every
-location this firmware read back against the descriptor byte the panel itself
-reports. The others are the manuals' word alone.
+| Panel | Locations | Settings | Groups | Table |
+|---|---|---|---|---|
+| NX-4 | 65 | 173 | 16 | its own |
+| NX-6 | 77 | 305 | 16 | its own |
+| NX-8 | 105 | 386 | 11 | its own |
+| NX-8E | 161 | 645 | 18 | its own |
+| **NX-6V2** | **142** | **666** | **19** | its own, verified against hardware |
+| NX-4V2 | — | — | — | uses the NX-6V2 table |
+| NX-8V2 | — | — | — | uses the NX-6V2 table |
+
+Four typesettings, one per era: the NX-6V2 states each location's shape in
+prose, the NX-8/NX-8E/NX-4 put it in parentheses on the heading, the NX-6 uses a
+column table, and the V2 manuals a dot-leader index.
+
+**Only the NX-6V2 table has been checked against a real panel**, by comparing
+every location this firmware read back against the descriptor byte the panel
+itself reports -- all ten agreed. The others are their manuals' word alone.
+Every read cross-checks the panel's descriptor against the table at runtime and
+says so when they disagree, which is the same check, applied continuously.
+
+### Why the V2 panels share a table
+
+Every location the NX-4V2 and NX-8V2 manuals document agrees with the NX-6V2 --
+22 and 21 of them respectively, none differing. Their manuals document far
+fewer locations than the NX-6V2's, so the NX-6V2 is the better source for all
+three.
+
+The caveat: that agreement rests on the locations their manuals happen to list.
+Locations sized per zone could still differ between a four-zone and an
+eight-zone panel, the way they demonstrably do in the original family.
+
+### Why the original family does not
+
+An NX-8 and an NX-8E disagree about **34** locations, an NX-6 about 13, an NX-4
+about 12 -- almost all sized per zone or per partition, which is exactly what
+differs between a four-zone panel and a sixteen-zone one. There is no shared
+table to be had.
+
+### Grouping
+
+Only the NX-6V2 manual has a contents page that names location ranges. Without a
+fallback the others turn into one group per location -- 134 of them for the
+NX-8E, a list nobody can use -- so they inherit the NX-6V2's grouping. The
+numbering is broadly parallel across the line, and those manuals' own prose
+points at location 23 for features, 37 for siren and 40 for timers, the same
+places the NX-6V2 puts them.
+
+That inheritance only decides which heading a setting appears under. The
+location, segment, data type and range each setting carries all come from that
+panel's own manual.
 
 ## Provenance and licence
 
