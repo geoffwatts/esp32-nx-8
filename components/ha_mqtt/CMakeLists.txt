@@ -9,6 +9,7 @@ idf_component_register(
           # registers itself as `cjson`, not `json`.
           cjson
           nx8_panel
+          storage
           ota
           esp_app_format
           esp_hw_support

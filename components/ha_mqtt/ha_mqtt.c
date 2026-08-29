@@ -19,6 +19,8 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "nx8_panel/nx8_prog_table.h"
+#include "storage/settings.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -111,6 +113,10 @@ static void pub_bool(const char *t, bool value) { pub(t, value ? "ON" : "OFF", t
 
 static cJSON *device_json(void) {
     const esp_app_desc_t *app = esp_app_get_description();
+    static char s_model[32];
+
+    snprintf(s_model, sizeof(s_model), "NetworX %s",
+             nx8_model_name((nx8_model_t)settings_load_model()));
     cJSON *dev = cJSON_CreateObject();
     cJSON *ids = cJSON_CreateArray();
 
@@ -118,7 +124,7 @@ static cJSON *device_json(void) {
     cJSON_AddItemToObject(dev, "ids", ids);
     cJSON_AddStringToObject(dev, "name", s_cfg.device_name);
     cJSON_AddStringToObject(dev, "mf", "Caddx / Interlogix");
-    cJSON_AddStringToObject(dev, "mdl", "NetworX NX-8");
+    cJSON_AddStringToObject(dev, "mdl", s_model);
     cJSON_AddStringToObject(dev, "sw", app ? app->version : "unknown");
     return dev;
 }
@@ -213,13 +219,36 @@ static void publish_discovery(void) {
     cJSON_AddStringToObject(doc, "ic", "mdi:account");
     publish_discovery_doc("sensor", "last_user", doc);
 
-    /* Diagnostics: firmware version and the update channel. Marked as
+    /*
+     * Firmware version as an `update` entity rather than a sensor.
+     *
+     * A plain string sensor is rendered through Home Assistant's state display,
+     * which capitalises the first character -- so a commit hash beginning with
+     * a letter came out as "E84d326". The version was never wrong on the wire;
+     * it is the presentation of a bare string that mangles it. An update entity
+     * is the type meant for this, shows the value verbatim, and says something
+     * true about a device that installs its own firmware.
+     *
+     * Diagnostics: firmware version and the update channel. Marked as
      * diagnostic entities so they sit apart from the alarm controls in HA. */
     topic(state, sizeof(state), "version");
     doc = entity_json("version", "Firmware", state);
-    cJSON_AddStringToObject(doc, "ic", "mdi:chip");
     cJSON_AddStringToObject(doc, "ent_cat", "diagnostic");
-    publish_discovery_doc("sensor", "version", doc);
+    cJSON_AddStringToObject(doc, "dev_cla", "firmware");
+    publish_discovery_doc("update", "version", doc);
+
+    /*
+     * Retract the sensor this used to be. Discovery payloads are retained, so
+     * without an empty payload on the old topic the broker keeps handing Home
+     * Assistant a sensor nobody publishes to any more, and it sits there
+     * unavailable forever.
+     */
+    {
+        char disc[TOPIC_MAX];
+        snprintf(disc, sizeof(disc), "%s/sensor/%s/version/config", s_cfg.discovery,
+                 s_cfg.node_id);
+        pub(disc, "", true);
+    }
 
     topic(state, sizeof(state), "ota/state");
     doc = entity_json("ota", "Update", state);
@@ -500,7 +529,11 @@ void ha_mqtt_default_config(ha_mqtt_config_t *config) {
 
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(config->node_id, sizeof(config->node_id), "nx8_%02x%02x%02x", mac[3], mac[4], mac[5]);
-    snprintf(config->device_name, sizeof(config->device_name), "NX-8 Alarm");
+    /* Named for the panel this build was compiled to describe, rather than
+     * for the repository. A user with an NX-6V2 should not have to explain to
+     * themselves why Home Assistant calls it an NX-8. */
+    snprintf(config->device_name, sizeof(config->device_name), "%s Alarm",
+             nx8_model_name((nx8_model_t)settings_load_model()));
     snprintf(config->prefix, sizeof(config->prefix), "nx8");
     snprintf(config->discovery, sizeof(config->discovery), "homeassistant");
 }
