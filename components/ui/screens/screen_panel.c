@@ -1,6 +1,7 @@
 #include "ui/screens/screen_panel.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include <esp_log.h>
 
@@ -26,7 +27,8 @@ static lv_obj_t *detail_label;
 static lv_obj_t *message_label;
 static lv_obj_t *link_label;
 static lv_obj_t *zone_wrap;
-static lv_obj_t *zone_chip[NX8_MAX_ZONES];
+static lv_obj_t *zone_chip[NX8_LEGACY_ZONE_COUNT];
+static lv_obj_t *zone_summary;
 static lv_timer_t *message_timer;
 
 /* What we asked for and when, so the user sees something happen immediately
@@ -168,6 +170,26 @@ static void update_link_label(void) {
     }
 }
 
+/* Large panels use one scrollable label instead of allocating 256 widgets. */
+static void refresh_zone_summary(const nx8_panel_status_t *st) {
+    static char text[NX8_MAX_ZONES * sizeof("Zone 128: active, bypassed\n")];
+    size_t used = 0;
+
+    if (st->bus_ok) {
+        for (int zone = 1; zone <= nx8_panel_zone_count(); zone++) {
+            bool active = nx8_panel_zone_open(st, zone);
+            bool bypassed = nx8_panel_zone_bypassed(st, zone);
+            if (!active && !bypassed) continue;
+            const char *state = active ? (bypassed ? "active, bypassed" : "active") : "bypassed";
+            used += snprintf(text + used, sizeof(text) - used, "%sZone %d: %s",
+                             used ? "\n" : "", zone, state);
+        }
+    }
+    const char *display = used ? text : st->bus_ok ? "No zone activity reported" : "Zone status unavailable";
+    if (strcmp(lv_label_get_text(zone_summary), display) != 0) lv_label_set_text(zone_summary, display);
+    lv_obj_set_style_text_color(zone_summary, used ? UI_COL_TEXT : UI_COL_MUTED, 0);
+}
+
 static void refresh(const nx8_panel_status_t *st) {
     if (!state_label) return;
 
@@ -184,16 +206,15 @@ static void refresh(const nx8_panel_status_t *st) {
         lv_label_set_text(detail_label, "Not ready - zone open");
     }
 
-    for (int z = 0; z < nx8_panel_zone_count(); z++) {
-        uint64_t bit = (uint64_t)1 << z;
-        lv_color_t color = UI_COL_ZONE_SHUT;
-
-        if (st->zones_bypassed & bit) {
-            color = UI_COL_ZONE_BYP;
-        } else if (st->zones_open & bit) {
-            color = UI_COL_ZONE_OPEN;
+    if (zone_summary) {
+        refresh_zone_summary(st);
+    } else {
+        for (int zone = 1; zone <= nx8_panel_zone_count(); zone++) {
+            lv_color_t color = UI_COL_ZONE_SHUT;
+            if (nx8_panel_zone_bypassed(st, zone)) color = UI_COL_ZONE_BYP;
+            else if (nx8_panel_zone_open(st, zone)) color = UI_COL_ZONE_OPEN;
+            lv_obj_set_style_bg_color(zone_chip[zone - 1], color, 0);
         }
-        lv_obj_set_style_bg_color(zone_chip[z], color, 0);
     }
 
     update_link_label();
@@ -292,21 +313,30 @@ static void create(void *arg) {
     lv_obj_set_style_width(zone_wrap, 4, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(zone_wrap, 2, LV_PART_SCROLLBAR);
 
-    for (int z = 0; z < nx8_panel_zone_count(); z++) {
-        lv_obj_t *chip = lv_obj_create(zone_wrap);
-        lv_obj_remove_style_all(chip);
-        lv_obj_set_size(chip, 52, 34);
-        lv_obj_set_style_radius(chip, 6, 0);
-        lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(chip, UI_COL_ZONE_SHUT, 0);
-        lv_obj_clear_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
+    if (nx8_panel_zone_count() > NX8_LEGACY_ZONE_COUNT) {
+        lv_obj_set_flex_flow(zone_wrap, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_all(zone_wrap, 4, 0);
+        zone_summary = lv_label_create(zone_wrap);
+        lv_obj_set_width(zone_summary, LV_PCT(100));
+        lv_label_set_long_mode(zone_summary, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(zone_summary, 6, 0);
+    } else {
+        for (int z = 0; z < nx8_panel_zone_count(); z++) {
+            lv_obj_t *chip = lv_obj_create(zone_wrap);
+            lv_obj_remove_style_all(chip);
+            lv_obj_set_size(chip, 52, 34);
+            lv_obj_set_style_radius(chip, 6, 0);
+            lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(chip, UI_COL_ZONE_SHUT, 0);
+            lv_obj_clear_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
 
-        lv_obj_t *label = lv_label_create(chip);
-        lv_label_set_text_fmt(label, "Z%d", z + 1);
-        lv_obj_set_style_text_color(label, UI_COL_TEXT, 0);
-        lv_obj_center(label);
+            lv_obj_t *label = lv_label_create(chip);
+            lv_label_set_text_fmt(label, "Z%d", z + 1);
+            lv_obj_set_style_text_color(label, UI_COL_TEXT, 0);
+            lv_obj_center(label);
 
-        zone_chip[z] = chip;
+            zone_chip[z] = chip;
+        }
     }
 
     /* --- actions ------------------------------------------------------ */
@@ -331,7 +361,8 @@ static void destroy(void) {
         message_timer = NULL;
     }
     pending_action = NULL;
-    for (int z = 0; z < NX8_MAX_ZONES; z++) zone_chip[z] = NULL;
+    for (int z = 0; z < NX8_LEGACY_ZONE_COUNT; z++) zone_chip[z] = NULL;
+    zone_summary = NULL;
     status_card = NULL;
     state_label = NULL;
     detail_label = NULL;

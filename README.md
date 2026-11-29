@@ -31,7 +31,7 @@ Two boards are supported. `hosyond_esp32_s3_2_8` is the primary target.
 | bus TX | GPIO2 | GPIO22 (header CN1) |
 
 Pins are defined in `components/hal_board_*/include/hardware.h` alongside the
-keypad address and zone count.
+keypad address. Set the zone count with `CONFIG_NX8_ZONE_COUNT`.
 
 ### Bus interface
 
@@ -352,10 +352,18 @@ supervision polls. The outbox drains one message per iteration of the MQTT
 client loop, so a burst -- a state change plus its attribute blob -- can trail
 the on-screen update by a moment.
 
-The panel reports a zone *trip*, not how long the zone stayed open, so a
-triggered zone is held on for `zone_hold_ms` (60 s by default) and each fresh
-report extends it. Change it via `NX8_PANEL_DEFAULT_CONFIG` in
-`components/nx8_panel/include/nx8_panel/nx8_panel.h`.
+Set `CONFIG_NX8_ZONE_COUNT` under **NX-8 panel** to match the installation.
+It defaults to eight and supports up to 128. Zones 1–48 use the legacy
+bitmaps, with trips held on for `zone_hold_ms` (60 s by default). Zones 49–128
+use bank reports. Home Assistant marks those zones unavailable until their
+bank reports arrive. On large panels, the touchscreen shows a scrollable
+summary of reported activity and bypasses.
+
+Use `CONFIG_NX8_MQTT_MAX_ZONE` under **NX-8 MQTT** to cap zone entity
+discovery and state. The alarm attributes and touchscreen use the full count. When this
+limit is below 128, the keypad removes retained discovery and zone states
+outside the effective MQTT range. See [the protocol notes](docs/PROTOCOL.md#banked-zone-status-0x19)
+for hardware coverage.
 
 ## Tests
 
@@ -417,6 +425,3 @@ for a host. Keep protocol logic in them and hardware concerns out.
   message. This is inferred from the message layout and has not been verified
   against a panel configured for six-digit codes. Four-digit codes are what the
   original supported and what is known to work.
-- **Zones beyond the first eight.** The status message carries six payload
-  bytes, and zones are read as a bitmap across them. Only the first byte is
-  confirmed against hardware; raise `NX8_ZONE_COUNT` at your own risk.

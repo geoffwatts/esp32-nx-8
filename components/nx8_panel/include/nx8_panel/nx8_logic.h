@@ -75,6 +75,22 @@ int nx8_target_from_partition(const nx8_partition_t *p);
  */
 uint64_t nx8_zone_bitmap(const uint8_t *msg, int zone_count);
 
+#define NX8_LEGACY_ZONE_COUNT 48
+#define NX8_MAX_ZONES 128
+#define NX8_ZONES_PER_BANK 8
+#define NX8_LEGACY_ZONE_BANKS (NX8_LEGACY_ZONE_COUNT / NX8_ZONES_PER_BANK)
+#define NX8_UPPER_ZONE_BANKS ((NX8_MAX_ZONES - NX8_LEGACY_ZONE_COUNT) / NX8_ZONES_PER_BANK)
+#define NX8_ZONE_BANK_PAYLOAD_LEN 10
+
+typedef struct {
+    uint8_t bank;
+    uint8_t active;
+    uint8_t bypassed;
+} nx8_zone_bank_t;
+
+/** Decode the ten payload bytes of a checksum-validated 0x19 report. */
+bool nx8_parse_zone_bank(const uint8_t *payload, int len, nx8_zone_bank_t *out);
+
 /* ------------------------------------------------------- send decision */
 
 typedef enum {

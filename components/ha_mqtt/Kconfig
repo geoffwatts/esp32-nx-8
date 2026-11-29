@@ -1,0 +1,11 @@
+menu "NX-8 MQTT"
+
+config NX8_MQTT_MAX_ZONE
+    int "Highest zone published to MQTT"
+    range 1 128
+    default 128
+    help
+        Limit Home Assistant discovery and per-zone state to this zone number.
+        The keypad still uses the panel zone count.
+
+endmenu

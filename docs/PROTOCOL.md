@@ -166,12 +166,25 @@ window makes a command bounce back to the state it just left.
 
 Six payload bytes, read as a bitmap: byte 2 bit 0 is zone 1.
 
-Only bits 0–5 of byte 2 are confirmed — that is all the upstream firmware ever
-read. Bytes 3 onward are assumed to continue the bitmap, which would give 48
-zones, but nothing has verified it. Raise `NX8_ZONE_COUNT` accordingly.
+Checksum-valid `0x04` reports from a Hills Reliance 128 tracked labelled
+physical trips for zones 9, 12 and 14 in the second payload byte. A labelled
+zone 27 bypass changed the fourth payload byte of `0x07` to `04`. The decoder
+reads zones 1–48 from these two broadcasts. A trip report describes an event,
+so the keypad holds it on for the configured time.
 
-The panel reports a zone *trip*, not how long a zone stayed open, so a reader
-has to hold the state itself.
+### Banked zone status (`0x19`)
+
+A zone 96 bypass on the Reliance sent a checksum-valid broadcast with the
+ten-byte payload `0B 00 00 00 80 00 00 00 00 00`. Clearing that bypass sent
+the same bank number followed by nine zero bytes. The bank number is zero
+based. Bank 11 covers zones 89–96 and bit 7 of payload byte 4 is zone 96's
+bypass flag. The activity mask in payload byte 1 agreed with lower-zone
+trips. A physical open and restore above zone 48 still needs confirmation.
+
+The keypad applies this format to zones 49–128. It treats both masks as the
+latest bank state and marks a bank unavailable until its first valid report
+and again when the bus goes quiet. Console bypass commands continue to
+operate on zones 1–48.
 
 ## Messages to a keypad
 

@@ -2,7 +2,7 @@
 
 ## Project Structure & Modules
 - `main/`: entrypoint (`app_main`) wires HAL bring-up, LVGL registration, the keypad bus, navigation, and service startup.
-- `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins, keypad address and zone count live in each board's `include/hardware.h`.
+- `components/hal_common` provides shared HAL glue; board-specific hal lives in `components/hal_board_*` alongside `sdkconfig.defaults` used by PlatformIO `board_build.cmake_extra_args`. NX-8 bus pins and the keypad address live in each board's `include/hardware.h`. Set the zone count with `CONFIG_NX8_ZONE_COUNT`.
 - Alarm modules: `components/nx8_bus` (RMT 9-bit bus driver), `components/nx8_panel` (protocol, arming handshake, status model), `components/ha_mqtt` (Home Assistant discovery over MQTT).
 - Remote access: `components/netcli` (TCP maintenance console). It must never expose arming, disarming, or the alarm code -- control belongs on the broker-authenticated MQTT path. Settings commands require a password that is only settable from the touchscreen.
 - Diagnostics: `components/diag` (in-RAM log ring, high rate), `components/evlog` (flash event log, low rate), `components/ota` (updates). Bus traffic goes to RAM and events go to flash -- never the other way round, or the flash wears out in about a year.

@@ -80,7 +80,3 @@
 /* Address this device enrols under. 0xd8 is free on most panels; check the
  * bus log for existing keypads before changing it. */
 #define NX8_KEYPAD_ADDR     (0xd8)
-
-/* On-board zones of an NX-8. Raise this if you have zone expanders, but note
- * that only the first byte of the zone bitmap is confirmed against hardware. */
-#define NX8_ZONE_COUNT      (8)

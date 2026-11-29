@@ -59,6 +59,9 @@ void test_exit_delay_reports_arming(void);
 void test_transition_flags_clear_stable(void);
 void test_zone_bitmap_first_byte(void);
 void test_zone_bitmap_respects_the_zone_count(void);
+void test_zone_bitmap_stops_at_zone_48(void);
+void test_zone_bank_decodes_zone_96_bypass_and_clear(void);
+void test_zone_bank_accepts_zone_128_and_rejects_invalid_reports(void);
 void test_ha_state_names_are_the_ones_home_assistant_expects(void);
 
 /* test_survey.c */
@@ -200,6 +203,9 @@ int main(void) {
     RUN_TEST(test_transition_flags_clear_stable);
     RUN_TEST(test_zone_bitmap_first_byte);
     RUN_TEST(test_zone_bitmap_respects_the_zone_count);
+    RUN_TEST(test_zone_bitmap_stops_at_zone_48);
+    RUN_TEST(test_zone_bank_decodes_zone_96_bypass_and_clear);
+    RUN_TEST(test_zone_bank_accepts_zone_128_and_rejects_invalid_reports);
     RUN_TEST(test_ha_state_names_are_the_ones_home_assistant_expects);
 
     RUN_TEST(test_address_indexing);

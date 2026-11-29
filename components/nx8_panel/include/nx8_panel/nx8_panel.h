@@ -21,9 +21,6 @@
 #include "nx8_bus/nx8_bus.h"
 #include "nx8_panel/nx8_logic.h"
 
-/** Zones carried in a status-04 message: six payload bytes, eight zones each. */
-#define NX8_MAX_ZONES 48
-
 /** Default keypad address. Must be a slot the panel is not already using; see
  *  docs/reference/NX6v2_Compatibility_and_Lessons_Learned.md for enrolment. */
 #define NX8_DEFAULT_KEYPAD_ADDR 0xd8
@@ -47,8 +44,12 @@ typedef struct {
     bool bypass_active;
     uint8_t last_user;
 
-    uint64_t zones_open;     /*!< Bit n set => zone n+1 is faulted */
-    uint64_t zones_bypassed; /*!< Bit n set => zone n+1 is bypassed */
+    uint64_t zones_open;     /*!< Bit n set => zone n+1 is faulted, zones 1–48 */
+    uint64_t zones_bypassed; /*!< Bit n set => zone n+1 is bypassed, zones 1–48 */
+
+    uint16_t upper_banks_seen;
+    uint8_t upper_zones_open[NX8_UPPER_ZONE_BANKS];
+    uint8_t upper_zones_bypassed[NX8_UPPER_ZONE_BANKS];
 
     bool bus_ok;             /*!< A valid message arrived recently */
     bool code_set;           /*!< A disarm code is stored */
@@ -83,6 +84,11 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config);
 esp_err_t nx8_panel_add_observer(nx8_panel_observer_t cb, void *ctx);
 
 void nx8_panel_get_status(nx8_panel_status_t *out_status);
+
+/** Status accessors use one-based zone numbers. Upper banks have no initial snapshot. */
+bool nx8_panel_zone_known(const nx8_panel_status_t *status, int zone);
+bool nx8_panel_zone_open(const nx8_panel_status_t *status, int zone);
+bool nx8_panel_zone_bypassed(const nx8_panel_status_t *status, int zone);
 
 uint8_t nx8_panel_zone_count(void);
 
@@ -226,6 +232,7 @@ typedef struct {
     uint32_t poll_ack_failures; /*!< ...and ones we failed to answer */
     uint32_t commands_sent;
     uint32_t commands_abandoned;
+    uint32_t upper_zone_bank_reports;
 } nx8_panel_diag_t;
 
 void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
