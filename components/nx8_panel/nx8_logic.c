@@ -1,5 +1,7 @@
 #include "nx8_panel/nx8_logic.h"
 
+#include <string.h>
+
 void nx8_parse_partition(const uint8_t *msg, nx8_partition_t *out) {
     const uint8_t f1 = msg[3]; /* bit1 fire, bit6 armed, bit7 instant */
     const uint8_t f2 = msg[4]; /* bit0 alarm, bit1 siren, bit3 memory, bit4 tamper */
@@ -90,7 +92,16 @@ nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx) {
         return NX8_SEND_NOTHING;
     }
 
-    /* Bounded retries: this command carries the user's code. */
+    if (ctx->want == NX8_TGT_STAY) {
+        if (ctx->stay_path == NX8_STAY_UNAVAILABLE) return NX8_SEND_CLEAR_TARGET;
+        if (ctx->stay_path == NX8_STAY_R128_EXPERIMENTAL) {
+            if (ctx->current != NX8_TGT_OFF) return NX8_SEND_CLEAR_TARGET;
+            if (!ctx->stable) return NX8_SEND_NOTHING;
+            return NX8_SEND_R128_STAY;
+        }
+    }
+
+    /* Bounded retries: the disarm command carries the user's code. */
     if (ctx->attempts >= ctx->max_attempts) return NX8_SEND_GIVE_UP;
 
     switch (ctx->want) {
@@ -99,6 +110,22 @@ nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx) {
         case NX8_TGT_OFF:  return NX8_SEND_DISARM;
         default:           return NX8_SEND_NOTHING;
     }
+}
+
+void nx8_r128_stay_frame(uint8_t keypad_addr, uint8_t out[NX8_R128_STAY_FRAME_LEN]) {
+    const uint8_t frame[NX8_R128_STAY_FRAME_LEN] = {
+        0x08, 0xd0, keypad_addr, 0x02, 0x01, 0x12, 0x82, 0x62
+    };
+    memcpy(out, frame, sizeof(frame));
+}
+
+nx8_r128_stay_result_t nx8_r128_stay_result(bool *saw_arming, nx8_arm_state_t state,
+                                         bool expired) {
+    if (state == NX8_ARM_ARMED_STAY) return NX8_R128_STAY_CONFIRMED;
+    if (state == NX8_ARM_ARMED_AWAY) return NX8_R128_STAY_WRONG_MODE;
+    if (state == NX8_ARM_ARMING) *saw_arming = true;
+    if (state == NX8_ARM_DISARMED && *saw_arming) return NX8_R128_STAY_CANCELED;
+    return expired ? NX8_R128_STAY_TIMEOUT : NX8_R128_STAY_WAITING;
 }
 
 const char *nx8_arm_state_name(nx8_arm_state_t state) {

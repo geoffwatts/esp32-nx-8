@@ -213,6 +213,9 @@ static void cmd_stats(void) {
         mqtt.published, mqtt.dropped, mqtt.connects);
     out("events   stored %" PRIu32 "  lost %" PRIu32 "\r\n", stored, dropped);
     out("heap     %u free\r\n", (unsigned)esp_get_free_heap_size());
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+    out("Reliance Stay frames %" PRIu32 "\r\n", panel.r128_stay_sent);
+#endif
 }
 
 static void cmd_log(int lines) {

@@ -320,6 +320,18 @@ from this firmware's enrolled keypad address still needs a live panel
 check. See [the bus protocol](docs/PROTOCOL.md#r128-panel-history) for
 the capture details.
 
+### Hills Reliance arming
+
+On the tested Reliance 128, the legacy Stay button armed Away. The
+`r128` model disables that path and omits Home Assistant's Stay control by
+default. The Away button still works without a PIN. A `DISARM` command
+carries no PIN over MQTT and uses the stored PIN on the keypad bus.
+
+Build with `CONFIG_NX8_R128_EXPERIMENTAL_STAY` only to evaluate the
+Area 1 Partial command on an enrolled keypad. Check the final panel state
+after the exit delay. The event log distinguishes a Stay result, Away
+result, cancellation and timeout. See [the keypad bus notes](docs/PROTOCOL.md#hills-reliance-128-arming).
+
 ### About the stored code
 
 The NetworX bus requires the user code inside the disarm message, so a code has

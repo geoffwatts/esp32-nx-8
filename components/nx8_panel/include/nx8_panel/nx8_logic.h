@@ -83,12 +83,20 @@ typedef enum {
     NX8_SEND_NOTHING = 0, /*!< no command is due */
     NX8_SEND_ARM_AWAY,
     NX8_SEND_ARM_STAY,
+    NX8_SEND_R128_STAY,
     NX8_SEND_DISARM,
     NX8_SEND_GIVE_UP,      /*!< retries exhausted; stop asking */
     NX8_SEND_CLEAR_TARGET, /*!< already in the requested state */
 } nx8_send_action_t;
 
+typedef enum {
+    NX8_STAY_LEGACY = 0,
+    NX8_STAY_UNAVAILABLE,
+    NX8_STAY_R128_EXPERIMENTAL,
+} nx8_stay_path_t;
+
 typedef struct {
+    nx8_stay_path_t stay_path;
     int current; /*!< what the panel reports now */
     int target;  /*!< last stable state we published */
     int want;    /*!< what was requested */
@@ -108,6 +116,21 @@ typedef struct {
  * rather than reasoned about in a task that only runs on real hardware.
  */
 nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx);
+
+/** TouchNav Partial selection frame for Area 1, without the bus checksum. */
+#define NX8_R128_STAY_FRAME_LEN 8
+void nx8_r128_stay_frame(uint8_t keypad_addr, uint8_t out[NX8_R128_STAY_FRAME_LEN]);
+
+typedef enum {
+    NX8_R128_STAY_WAITING,
+    NX8_R128_STAY_CONFIRMED,
+    NX8_R128_STAY_WRONG_MODE,
+    NX8_R128_STAY_CANCELED,
+    NX8_R128_STAY_TIMEOUT,
+} nx8_r128_stay_result_t;
+
+nx8_r128_stay_result_t nx8_r128_stay_result(bool *saw_arming, nx8_arm_state_t state,
+                                         bool expired);
 
 const char *nx8_arm_state_name(nx8_arm_state_t state);
 

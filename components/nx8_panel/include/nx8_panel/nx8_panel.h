@@ -113,9 +113,15 @@ typedef enum {
 
 const char *nx8_source_name(nx8_source_t source);
 
+/** Whether this build offers Stay for the selected panel model. */
+bool nx8_panel_stay_supported(void);
+
+#define NX8_ERR_STAY_UNAVAILABLE 0x8100
+
 /**
  * @brief Queue an arm or disarm request; the send task issues it on the next
- *        free bus slot and retries until the panel acknowledges.
+ *        free bus slot. Experimental Reliance Stay sends once and observes
+ *        panel status. Other requests retry until the panel acknowledges.
  *
  * Every call is recorded to the event log with its source, accepted or not.
  * An alarm that arms itself must never again be something the logs cannot
@@ -126,6 +132,7 @@ const char *nx8_source_name(nx8_source_t source);
  *                                would have to be disarmed first
  *         ESP_ERR_NOT_FINISHED   panel does not report "ready to arm"
  *         ESP_ERR_NOT_ALLOWED    disarm requested with no code stored
+ *         NX8_ERR_STAY_UNAVAILABLE Stay disabled for the selected model
  */
 esp_err_t nx8_panel_arm_away(nx8_source_t source);
 esp_err_t nx8_panel_arm_stay(nx8_source_t source);
@@ -213,6 +220,7 @@ void nx8_panel_addr_census(uint32_t out[256]);
 
 /** Counters for the diagnostics screen. */
 typedef struct {
+    uint32_t r128_stay_sent;    /*!< experimental frames transmitted */
     uint32_t messages;          /*!< complete messages parsed */
     uint32_t crc_failures;
     /* Messages whose type had bit 7 set, i.e. carried a source address. */

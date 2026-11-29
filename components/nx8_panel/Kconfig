@@ -38,4 +38,13 @@ config NX8_TABLE_NX4
         an NX-8E disagree about 34 locations and an NX-4 about 12, almost all of
         them sized per zone or per partition. Enable the one you have.
 
+config NX8_R128_EXPERIMENTAL_STAY
+    bool "Enable experimental Reliance Stay request"
+    depends on NX8_TABLE_R128
+    default n
+    help
+        Offer a one-shot Area 1 Partial request when the Reliance model is
+        selected. Verify the panel's final armed state during testing. Leave
+        this disabled until your enrolled keypad has been verified.
+
 endmenu

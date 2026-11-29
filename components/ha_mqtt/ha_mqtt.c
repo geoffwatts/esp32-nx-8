@@ -192,7 +192,7 @@ static void publish_discovery(void) {
     cJSON_AddBoolToObject(doc, "code_arm_required", false);
     cJSON_AddBoolToObject(doc, "code_disarm_required", false);
     cJSON *features = cJSON_CreateArray();
-    cJSON_AddItemToArray(features, cJSON_CreateString("arm_home"));
+    if (nx8_panel_stay_supported()) cJSON_AddItemToArray(features, cJSON_CreateString("arm_home"));
     cJSON_AddItemToArray(features, cJSON_CreateString("arm_away"));
     cJSON_AddItemToObject(doc, "supported_features", features);
     publish_discovery_doc("alarm_control_panel", "alarm", doc);

@@ -191,6 +191,15 @@ static bool s_code_set;
  * PIN while the send task is copying it. */
 static SemaphoreHandle_t s_cmd_mutex;
 
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+/* Wait briefly for an ignored frame, then allow a full exit delay (up to
+ * 255 seconds) once the panel reports that arming has started. */
+#define NX8_R128_STAY_START_TIMEOUT_US (6 * 1000000LL)
+#define NX8_R128_STAY_EXIT_TIMEOUT_US (270 * 1000000LL)
+static int64_t s_r128_stay_until_us; /*!< command mutex; written by the send task */
+static bool s_r128_saw_arming;       /*!< send task only */
+#endif
+
 /* Attempts made at the current target; reset once it is acknowledged. */
 static int s_attempts;
 
@@ -1044,6 +1053,100 @@ static void nx8_receive_task(void *arg) {
 
 /* -------------------------------------------------------------- send task */
 
+static nx8_stay_path_t stay_path(void) {
+    if (settings_load_model() != NX8_MODEL_R128) return NX8_STAY_LEGACY;
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+    /* A keypad address's low three bits encode its zero-based area. */
+    if ((s_cfg.keypad_addr & 7u) == 0) return NX8_STAY_R128_EXPERIMENTAL;
+    return NX8_STAY_UNAVAILABLE;
+#else
+    return NX8_STAY_UNAVAILABLE;
+#endif
+}
+
+bool nx8_panel_stay_supported(void) { return stay_path() != NX8_STAY_UNAVAILABLE; }
+
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+static void check_r128_stay_result(void) {
+    if (!s_r128_stay_until_us) return;
+
+    nx8_panel_status_t status;
+    nx8_panel_get_status(&status);
+    nx8_arm_state_t state = status.bus_ok ? status.state : NX8_ARM_UNKNOWN;
+    if (!s_stable && state != NX8_ARM_ARMING) state = NX8_ARM_UNKNOWN;
+    int64_t now_us = esp_timer_get_time();
+    if (state == NX8_ARM_ARMING && !s_r128_saw_arming) {
+        xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+        s_r128_stay_until_us = now_us + NX8_R128_STAY_EXIT_TIMEOUT_US;
+        xSemaphoreGive(s_cmd_mutex);
+    }
+    bool expired = now_us >= s_r128_stay_until_us;
+    nx8_r128_stay_result_t result = nx8_r128_stay_result(&s_r128_saw_arming, state, expired);
+    if (result == NX8_R128_STAY_WAITING) return;
+
+    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+    s_r128_stay_until_us = 0;
+    if (s_new_target == NX8_TGT_STAY) {
+        s_new_target = s_currentstate;
+        s_acked_target = NX8_ACK_STABLE;
+    }
+    xSemaphoreGive(s_cmd_mutex);
+
+    switch (result) {
+        case NX8_R128_STAY_CONFIRMED:
+            evlog_add(EVLOG_ARM, "Reliance Stay confirmed");
+            break;
+        case NX8_R128_STAY_WRONG_MODE:
+            evlog_add(EVLOG_ERROR, "Reliance Stay requested, panel armed Away");
+            break;
+        case NX8_R128_STAY_CANCELED:
+            evlog_add(EVLOG_ERROR, "Reliance Stay canceled");
+            break;
+        case NX8_R128_STAY_TIMEOUT:
+            evlog_add(EVLOG_ERROR, "Reliance Stay outcome timed out");
+            break;
+        default:
+            break;
+    }
+}
+
+static void send_r128_stay(void) {
+    nx8_panel_status_t status;
+    nx8_panel_get_status(&status);
+
+    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+    if (s_new_target != NX8_TGT_STAY || s_r128_stay_until_us || s_surveying ||
+        !status.bus_ok || status.state != NX8_ARM_DISARMED ||
+        !s_stable || !s_r2arm || s_currentstate != NX8_TGT_OFF) {
+        xSemaphoreGive(s_cmd_mutex);
+        return;
+    }
+
+    uint8_t cmd[NX8_R128_STAY_FRAME_LEN];
+    nx8_r128_stay_frame(s_cfg.keypad_addr, cmd);
+    s_r128_saw_arming = false;
+    s_r128_stay_until_us = esp_timer_get_time() + NX8_R128_STAY_START_TIMEOUT_US;
+    s_acked_target = NX8_ACK_SENT;
+    s_attempts = 0;
+    xSemaphoreGive(s_cmd_mutex);
+
+    xSemaphoreTake(s_acked, 0);
+    trace_note("      TX -> experimental Reliance Stay (Area 1)");
+    esp_err_t err = nx8_bus_send(cmd, sizeof(cmd));
+    if (err == ESP_OK) {
+        s_diag.commands_sent++;
+        s_diag.r128_stay_sent++;
+        if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(NX8_ACK_TIMEOUT_MS)) != pdTRUE) {
+            ESP_LOGW(TAG, "Reliance Stay not acknowledged");
+        }
+    } else {
+        ESP_LOGW(TAG, "Reliance Stay send failed: %s", esp_err_to_name(err));
+    }
+    /* Any slot offered during RMT completion or the ACK wait is stale. */
+    xSemaphoreTake(s_send_ok, 0);
+}
+#endif
+
 /** Give up on the pending command and stop asking for it. */
 static void abandon_target(int want, const char *why) {
     s_diag.commands_abandoned++;
@@ -1061,8 +1164,14 @@ static void abandon_target(int want, const char *why) {
 static void nx8_send_task(void *arg) {
     /* Deliberately NOT watchdogged: it blocks on s_send_ok until the panel
      * offers a slot, which on a quiet bus is legitimately a long time. */
+    int64_t retry_after_us = 0;
     for (;;) {
-        if (xSemaphoreTake(s_send_ok, portMAX_DELAY) != pdTRUE) continue;
+        TickType_t wait = portMAX_DELAY;
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+        check_r128_stay_result();
+        if (s_r128_stay_until_us) wait = pdMS_TO_TICKS(1000);
+#endif
+        if (xSemaphoreTake(s_send_ok, wait) != pdTRUE) continue;
 
         /* Programming goes first: it is a foreground request with somebody
          * waiting on the answer, and it is rare. */
@@ -1092,7 +1201,11 @@ static void nx8_send_task(void *arg) {
         }
 
         int want = s_new_target;
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+        if (want == NX8_TGT_STAY && s_r128_stay_until_us) continue;
+#endif
         nx8_send_ctx_t decision = {
+            .stay_path = want == NX8_TGT_STAY ? stay_path() : NX8_STAY_LEGACY,
             .current = s_currentstate,
             .target = s_target,
             .want = want,
@@ -1122,12 +1235,18 @@ static void nx8_send_task(void *arg) {
             case NX8_SEND_GIVE_UP:
                 abandon_target(want, "no acknowledgement");
                 continue;
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+            case NX8_SEND_R128_STAY:
+                if (!s_attempts || esp_timer_get_time() >= retry_after_us) send_r128_stay();
+                continue;
+#endif
             default:
                 break;
         }
 
-        /* Space the attempts out; the panel needs time to act on the first. */
-        if (s_attempts > 0) vTaskDelay(pdMS_TO_TICKS(NX8_RETRY_GAP_MS));
+        /* Reconsider a retry on a fresh slot after the gap. Sleeping here
+         * would leave both the slot and the panel state stale. */
+        if (s_attempts > 0 && esp_timer_get_time() < retry_after_us) continue;
 
         /* Snapshot the command under the transmit lock: the code bytes are
          * rewritten from the UI task, so clearing the code mid-flight would
@@ -1145,8 +1264,12 @@ static void nx8_send_task(void *arg) {
         bool have_code = s_code_set;
         xSemaphoreGive(s_cmd_mutex);
 
-        if (!cmd_len) continue;
-        if (action == NX8_SEND_DISARM && !have_code) continue;
+        if (!cmd_len || want != s_new_target || s_surveying) continue;
+        if (action == NX8_SEND_DISARM) {
+            if (!have_code || s_currentstate == NX8_TGT_OFF) continue;
+        } else if (!s_r2arm || s_currentstate != NX8_TGT_OFF) {
+            continue;
+        }
 
         s_attempts++;
         s_acked_target = NX8_ACK_SENT;
@@ -1159,15 +1282,20 @@ static void nx8_send_task(void *arg) {
         evlog_add(EVLOG_ARM, "TRANSMITTING target %d (attempt %d)", want, s_attempts);
         esp_err_t err = nx8_bus_send(cmd, cmd_len);
         if (err != ESP_OK) {
+            xSemaphoreTake(s_send_ok, 0);
+            retry_after_us = esp_timer_get_time() + NX8_RETRY_GAP_MS * 1000LL;
             ESP_LOGW(TAG, "target %d attempt %d failed to transmit: %s",
                      want, s_attempts, esp_err_to_name(err));
             continue;
         }
 
-        if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(NX8_ACK_TIMEOUT_MS)) == pdTRUE) {
+        bool acknowledged = xSemaphoreTake(s_acked, pdMS_TO_TICKS(NX8_ACK_TIMEOUT_MS)) == pdTRUE;
+        xSemaphoreTake(s_send_ok, 0);
+        if (acknowledged) {
             s_acked_target = want;
             s_attempts = 0;
         } else {
+            retry_after_us = esp_timer_get_time() + NX8_RETRY_GAP_MS * 1000LL;
             ESP_LOGW(TAG, "no acknowledgement for target %d (attempt %d of %d)",
                      want, s_attempts, NX8_MAX_SEND_ATTEMPTS);
         }
@@ -1209,10 +1337,19 @@ static esp_err_t request_target(int target, nx8_source_t source) {
     /* Only ever move between disarmed and an armed mode, never between two
      * armed modes -- the panel will not accept that without a disarm first. */
     esp_err_t reject = ESP_OK;
-    if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
+    nx8_stay_path_t path = target == NX8_TGT_STAY ? stay_path() : NX8_STAY_LEGACY;
+    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+    if (path == NX8_STAY_UNAVAILABLE) reject = NX8_ERR_STAY_UNAVAILABLE;
+#if CONFIG_NX8_R128_EXPERIMENTAL_STAY
+    else if (target != NX8_TGT_OFF && s_r128_stay_until_us) reject = ESP_ERR_NOT_FINISHED;
+#endif
+    else if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
     else if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) reject = ESP_ERR_NOT_SUPPORTED;
     else if (target == NX8_TGT_OFF && !s_code_set) reject = ESP_ERR_NOT_ALLOWED;
     else if (target != NX8_TGT_OFF && !s_r2arm) reject = ESP_ERR_NOT_FINISHED;
+
+    if (reject == ESP_OK) s_new_target = target;
+    xSemaphoreGive(s_cmd_mutex);
 
     if (reject != ESP_OK) {
         evlog_add(EVLOG_ERROR, "%s from %s refused: %s", what, nx8_source_name(source),
@@ -1220,7 +1357,6 @@ static esp_err_t request_target(int target, nx8_source_t source) {
         return reject;
     }
 
-    s_new_target = target;
     evlog_add(target == NX8_TGT_OFF ? EVLOG_DISARM : EVLOG_ARM, "%s from %s", what,
               nx8_source_name(source));
     return ESP_OK;
@@ -1713,6 +1849,7 @@ const char *nx8_panel_error_text(esp_err_t err) {
         case ESP_ERR_NOT_SUPPORTED:  return "Already disarmed";
         case ESP_ERR_NOT_FINISHED:   return "Not ready to arm";
         case ESP_ERR_NOT_ALLOWED:    return "No code stored";
+        case NX8_ERR_STAY_UNAVAILABLE: return "Stay disabled for this panel";
         default:                     return esp_err_to_name(err);
     }
 }

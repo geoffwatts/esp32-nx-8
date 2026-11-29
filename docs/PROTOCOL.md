@@ -278,6 +278,40 @@ that follows.
 The panic buttons were deliberately not mapped. They are two-key holds that fire
 the siren immediately, and there is no safe way to probe them on a live panel.
 
+### Hills Reliance 128 arming
+
+On the tested panel, the Freenove received an acknowledgement for the
+legacy `0xd1` Stay button at both its original address and `d8`, but the
+panel reported Armed Away after the exit delay. Away uses the existing
+PIN-free `0xd1` button. Disarm uses the existing `0xd0` PIN submission.
+
+On 2026-11-27 an Area 1 TouchNav sent two `0xd0` Quick Arm requests about
+550 ms apart for Partial. The panel entered exit delay after the first,
+reported Stay after the second, and settled in Armed Stay as user 98
+(Quick Arm). The TouchNav Away test used the initial arm request on its own.
+The second request carries the Partial selection. Its frame is:
+
+```
+08 d0 c0 02 01 12 82 62 93 26
+```
+
+The first three bytes address the panel and identify the TouchNav at
+`c0`. Its command uses function `02` and the Area 1 mask `01`, with the
+three observed arguments `12 82 62`. The last two bytes are the checksum.
+The capture confirms that frame in a TouchNav sequence. Replays from
+the ESP32's own address went unacknowledged in earlier experiments,
+and no capture shows a standalone Partial request from the ESP32
+settling in Stay. The effect of keypad enrolment on this request is open.
+
+For that reason the selected Reliance model disables Stay by default.
+The opt-in `CONFIG_NX8_R128_EXPERIMENTAL_STAY` sends only the Partial
+selection once, from the configured Area 1 keypad address. It waits six
+seconds for arming to start, then allows for the full exit delay after
+seeing Arming. Panel status establishes the outcome. An acknowledgement
+confirms receipt. A firmware test must show the panel settling in Armed Stay
+after exit delay from the enrolled ESP32 and report whether supervision
+continues. PIN-free disarm on the Reliance 128 remains unverified.
+
 ### `0xd0` — code plus function
 
 Byte 3 is the function, byte 4 the partition mask, bytes 5–6 the packed code.

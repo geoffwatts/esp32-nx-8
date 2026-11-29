@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "nx8_bus/nx8_crc.h"
 #include "nx8_panel/nx8_logic.h"
 
 /* A request that is genuinely due: panel disarmed, ready, code stored. */
@@ -75,6 +76,71 @@ void test_arms_stay_when_ready(void) {
     ctx.want = NX8_TGT_STAY;
 
     TEST_ASSERT_EQUAL(NX8_SEND_ARM_STAY, nx8_decide_send(&ctx));
+}
+
+void test_r128_stay_never_falls_back_to_the_legacy_button(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.want = NX8_TGT_STAY;
+    ctx.stay_path = NX8_STAY_UNAVAILABLE;
+    TEST_ASSERT_EQUAL(NX8_SEND_CLEAR_TARGET, nx8_decide_send(&ctx));
+
+    ctx.stay_path = NX8_STAY_R128_EXPERIMENTAL;
+    ctx.code_set = false;
+    TEST_ASSERT_EQUAL(NX8_SEND_R128_STAY, nx8_decide_send(&ctx));
+
+    ctx.stable = false;
+    TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+    ctx.stable = true;
+
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_AWAY;
+    TEST_ASSERT_EQUAL(NX8_SEND_CLEAR_TARGET, nx8_decide_send(&ctx));
+}
+
+void test_r128_stay_path_keeps_away_and_pin_disarm(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stay_path = NX8_STAY_R128_EXPERIMENTAL;
+    ctx.want = NX8_TGT_AWAY;
+    ctx.code_set = false;
+    TEST_ASSERT_EQUAL(NX8_SEND_ARM_AWAY, nx8_decide_send(&ctx));
+
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_AWAY;
+    ctx.want = NX8_TGT_OFF;
+    TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+    ctx.code_set = true;
+    TEST_ASSERT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+    ctx.current = NX8_TGT_OFF;
+    TEST_ASSERT_NOT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+}
+
+void test_r128_stay_frame_matches_the_touchnav_partial_capture(void) {
+    const uint8_t captured[] = {0x08, 0xd0, 0xc0, 0x02, 0x01, 0x12, 0x82, 0x62};
+    uint8_t frame[NX8_R128_STAY_FRAME_LEN];
+    nx8_r128_stay_frame(0xc0, frame);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(captured, frame, sizeof(frame));
+    TEST_ASSERT_EQUAL_HEX16(0x2693, nx8_bus_crc(frame, sizeof(frame)));
+
+    nx8_r128_stay_frame(0xd8, frame);
+    TEST_ASSERT_EQUAL_HEX8(0xd8, frame[2]);
+}
+
+void test_r128_stay_result_waits_for_the_final_panel_state(void) {
+    bool saw_arming = false;
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_WAITING,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_DISARMED, false));
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_WAITING,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_ARMING, false));
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_CONFIRMED,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_ARMED_STAY, false));
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_WRONG_MODE,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_ARMED_AWAY, false));
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_CANCELED,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_DISARMED, false));
+
+    saw_arming = false;
+    TEST_ASSERT_EQUAL(NX8_R128_STAY_TIMEOUT,
+                      nx8_r128_stay_result(&saw_arming, NX8_ARM_DISARMED, true));
 }
 
 /* Ready-to-arm is what stops us arming a panel with an open door. */
