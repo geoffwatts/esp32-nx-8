@@ -319,9 +319,12 @@ c0 70    | 00 91 65 00 00 00    REFUSED: 0x00, then the code as submitted
 c0 70    | ff 05 60 00 08 ff    ACCEPTED: 0xff, then the *stored* record
 ```
 
-On acceptance the trailing bytes are not an echo — they are the contents of
-locations 42 and 43, the stored go-to-program code and its authorisation. A
-refusal returns what you sent with zero authority instead.
+On the tested NX-6V2, an accepted reply contains the stored installer code
+and its authorisation from locations 42 and 43. A refusal returns what you
+sent with zero authority.
+
+The selected model controls which two locations the firmware protects from
+programming writes. On the Hills Reliance these are Features 1 and 2.
 
 ### Programming mode is not required — verified
 
@@ -464,3 +467,36 @@ on location 38 (swinger shutdown count, one numerical segment):
 read → 03     write → 04     read → 04     write → 03     read → 03
 ```
 
+
+## R128 panel history
+
+The TouchNav history capture on December 1, 2026 showed 16 indexed reads.
+For the newest entry, the panel's periodic `108 96 08 02 00 01 99 43 8b`
+reported index `99`, which the TouchNav requested first. These frames
+include their checksums.
+
+```text
+108 a3 c0 01 99 07 94               request index 99 from keypad C0
+1c0 63 01 99 a8 00 88 03 22 15 8f   history reply
+108 40 48 50                        keypad acknowledges the reply
+```
+
+The reply body contains selector, index, event byte, subject, and three date
+bytes. For `88 03 22`, the low five bits of the first date byte give hour 8.
+Its high three bits and bit 0 of the second byte form month 12. Bits 1–5 of
+the second byte give day 1, and the low six bits of the third give minute 34.
+The TouchNav displayed **Open, Area 1, user 1**. Also matched against the
+display were First to Open (type 120), Last to Close (type 121), and Clock
+Change (type 119). Index `9a` returned the oldest entry displayed, November 10
+at 11:30, even though `99` was the newest index. The exact area-bit mapping
+and the zero-index rollover are unverified.
+The request carries no PIN. An authentication exchange preceded the
+TouchNav reads. The firmware uses its configured keypad address and sends
+only the indexed read. Acceptance from that address still needs a live
+check.
+
+This keypad accepts a checksum-valid reply addressed to it for the
+pending index. It reads descending indexes to zero or the requested count.
+The console displays the panel's month, day, hour and minute. History replies
+are masked in bus traces and decoded records require an authenticated console
+session.

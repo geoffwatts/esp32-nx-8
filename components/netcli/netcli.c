@@ -76,6 +76,19 @@ static void out_blob(const char *text, size_t len) {
 
 /* ------------------------------------------------------------- commands */
 
+/* The Kconfig option that compiles a model's table in. The V2 panels share the
+ * NX-6V2's. */
+static const char *model_option(nx8_model_t model) {
+    switch (model) {
+    case NX8_MODEL_NX8: return "NX8";
+    case NX8_MODEL_NX8E: return "NX8E";
+    case NX8_MODEL_NX6: return "NX6";
+    case NX8_MODEL_NX4: return "NX4";
+    case NX8_MODEL_R128: return "R128";
+    default: return "NX6V2";
+    }
+}
+
 static void cmd_help(bool authed) {
     out("\r\nNX-8 alarm panel console\r\n\r\n");
     out("Diagnostics (no login needed)\r\n");
@@ -96,7 +109,8 @@ static void cmd_help(bool authed) {
     out("  secrets on|off      show user codes in the bus trace, in clear;\r\n");
     out("                      resets to off when you disconnect\r\n");
     out("  unlock / lock       allow or forbid writes in this session\r\n");
-    out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
+    out("  model [name]        which panel the location table describes\r\n");
+    out("                      e.g. nx-6v2, nx-8 or r128 (Hills Reliance)\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
     out("  en                  configuration mode, grouped as the manual groups it\r\n");
     out("  bypass <zone> / unbypass <zone>\r\n");
@@ -104,6 +118,7 @@ static void cmd_help(bool authed) {
     out("  config [text]       search settings by name\r\n");
     out("  config get <name>   read one setting\r\n");
     out("  config set <name> <on|off|number>\r\n");
+    out("  panel-events [n]    read R128 panel history (default 10, limit 30)\r\n");
     out("  prog read <loc>     show a programming location\r\n");
     out("  prog set <loc> <seg> <val>   change one segment, then verify it\r\n");
     out("  prog bit <loc> <seg> <bit> on|off   change one bit\r\n");
@@ -193,6 +208,7 @@ static void cmd_stats(void) {
         bus.symbols_received, bus.framing_errors, bus.queue_overruns);
     out("bus tx   sent %" PRIu32 "  timeouts %" PRIu32 "  rx restarts %" PRIu32 "/%" PRIu32 "\r\n",
         bus.messages_sent, bus.tx_timeouts, bus.rx_restarts, bus.rx_restart_needed);
+    out("panel events %" PRIu32 " replies received\r\n", panel.panel_event_replies);
     out("mqtt     published %" PRIu32 "  dropped %" PRIu32 "  connects %" PRIu32 "\r\n",
         mqtt.published, mqtt.dropped, mqtt.connects);
     out("events   stored %" PRIu32 "  lost %" PRIu32 "\r\n", stored, dropped);
@@ -224,6 +240,47 @@ static void cmd_log(int lines) {
         out_blob(text, n);
     }
     free(text);
+}
+
+static void cmd_panel_events(int count) {
+    static const char *const labels[128] = {
+        [0] = "Alarm", [1] = "Alarm restore",
+        [2] = "Bypass", [3] = "Bypass restore",
+        [4] = "Tamper", [5] = "Tamper restore",
+        [36] = "Expander trouble", [37] = "Expander trouble restore",
+        [40] = "Open", [41] = "Close", [42] = "Exit error",
+        [119] = "Clock change", [120] = "First to open", [121] = "Last to close",
+    };
+    uint8_t latest;
+    esp_err_t err = nx8_panel_latest_event(&latest);
+    if (err != ESP_OK) {
+        if (err == ESP_ERR_NOT_SUPPORTED) out("Panel history is available in model r128\r\n");
+        else if (err == ESP_ERR_NOT_FOUND) out("Waiting for the panel history cursor\r\n");
+        else out("Panel history unavailable: %s\r\n", esp_err_to_name(err));
+        return;
+    }
+
+    int index = latest;
+    for (int i = 0; i < count && index >= 0; i++, index--) {
+        nx8_panel_event_t event;
+        err = nx8_panel_read_event((uint8_t)index, &event);
+        if (err != ESP_OK) {
+            out("Event %d read failed: %s\r\n", index, esp_err_to_name(err));
+            break;
+        }
+        unsigned type = event.type & 0x7f;
+        out("%3d  %02u-%02u %02u:%02u  %s (type %u)", index,
+            event.month, event.day, event.hour, event.minute,
+            labels[type] ? labels[type] : "Unknown event", type);
+        if (type == 40 || type == 41 || type == 42 || type == 120 || type == 121) {
+            out("  user %u", (unsigned)event.subject + 1);
+        } else if (type <= 5) {
+            out("  zone %u", (unsigned)event.subject + 1);
+        } else {
+            out("  data 0x%02x", event.subject);
+        }
+        out("\r\n");
+    }
 }
 
 static void cmd_events(int count) {
@@ -383,7 +440,7 @@ static void cmd_set_named(nx8_model_t model, session_t *ses, const char *name,
         out("writes are locked -- 'unlock' first\r\n");
         return;
     }
-    if (nx8_prog_location_locked(found->location)) {
+    if (nx8_prog_location_locked(model, found->location)) {
         out("'%s' is in location %u, which holds the go-to-program code or its\r\n"
             "authorisation. This device will not write those.\r\n",
             found->text, found->location);
@@ -537,8 +594,16 @@ static void handle_line(char *line, session_t *ses) {
     } else if (!strcmp(cmd, "quit") || !strcmp(cmd, "exit")) {
         ses->quit = true;
     } else if (!ses->authed) {
-        /* Everything past this point changes configuration. */
+        /* Commands below require login. */
         out("'%s' needs a login first\r\n", cmd);
+    } else if (!strcmp(cmd, "panel-events")) {
+        char *end;
+        long count = argc == 2 ? strtol(argv[1], &end, 10) : 10;
+        if (argc > 2 || (argc == 2 && (*end || count < 1 || count > 30))) {
+            out("usage: panel-events [1-30]\r\n");
+        } else {
+            cmd_panel_events((int)count);
+        }
     } else if (!strcmp(cmd, "config")) {
         nx8_model_t model = (nx8_model_t)settings_load_model();
 
@@ -575,7 +640,7 @@ static void handle_line(char *line, session_t *ses) {
                     argc > 2 ? argv[2] : "");
             } else if (!strcmp(argv[1], "set") && !ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
-            } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(set->location)) {
+            } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(model, set->location)) {
                 out("'%s' lives in location %u, which holds the go-to-program\r\n"
                     "code or its authorisation. Losing those locks you out of\r\n"
                     "keypad programming with no recovery from the keypad, so this\r\n"
@@ -747,9 +812,10 @@ static void handle_line(char *line, session_t *ses) {
                 out("usage: prog bit <location> <segment> <bit 1-8> on|off\r\n");
             } else if (!ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
-            } else if (n == 42 || n == 43) {
-                out("refusing: locations 42 and 43 are the go-to-program code\r\n"
-                    "and its authorisation.\r\n");
+            } else if (n < 0 || n > UINT8_MAX) {
+                out("location must be 0-255\r\n");
+            } else if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), (uint8_t)n)) {
+                out("refusing: location %d holds the installer code or its authorisation.\r\n", n);
             } else if (nx8_prog_read(0, (uint8_t)n, &loc) != ESP_OK) {
                 out("could not read location %d\r\n", n);
             } else if (seg > loc.segments) {
@@ -832,13 +898,10 @@ static void handle_line(char *line, session_t *ses) {
 
             if (argc < 5 || val < 0 || val > 255 || seg < 1) {
                 out("usage: prog set <location> <segment> <value>\r\n");
-            } else if (n == 42 || n == 43) {
-                /* The credential that gates all of this. Losing it means the
-                 * panel cannot be programmed again from the keypad at all. */
-                out("refusing: locations 42 and 43 are the go-to-program code and\r\n"
-                    "its authorisation. Getting those wrong locks you out of your\r\n"
-                    "own panel with no keypad-side recovery. Change them at the\r\n"
-                    "keypad, where you can see what you are doing.\r\n");
+            } else if (n < 0 || n > UINT8_MAX) {
+                out("location must be 0-255\r\n");
+            } else if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), (uint8_t)n)) {
+                out("refusing: location %d holds the installer code or its authorisation.\r\n", n);
             } else {
                 esp_err_t err = nx8_prog_set(0, (uint8_t)n, seg - 1, (uint8_t)val);
                 out(err == ESP_OK ? "location %u segment %d = %u, verified\r\n"
@@ -860,17 +923,19 @@ static void handle_line(char *line, session_t *ses) {
                     "Reading and writing them by number still works.\r\n");
             }
             out("compiled in:");
-            if (nx8_model_available(NX8_MODEL_NX6V2)) out(" NX-6V2");
-            if (nx8_model_available(NX8_MODEL_NX8)) out(" NX-8");
+            for (int m = 0; m < NX8_MODEL_COUNT; m++) {
+                if (nx8_model_available((nx8_model_t)m)) out(" %s", nx8_model_name((nx8_model_t)m));
+            }
             out("\r\n");
         } else if (!nx8_model_from_string(argv[1], &model)) {
-            out("unknown model; use nx-6v2 or nx-8\r\n");
+            out("unknown model; use nx-6v2, nx-4v2, nx-8v2, nx-4, nx-6, nx-8, nx-8e\r\n"
+                "or r128 (Hills Reliance)\r\n");
         } else if (!nx8_model_available(model)) {
             /* Selecting a family whose tables were left out of the build would
              * silently turn every name and range into nothing. */
             out("this build does not carry the %s tables.\r\n"
                 "Enable CONFIG_NX8_TABLE_%s and reflash.\r\n",
-                nx8_model_name(model), model == NX8_MODEL_NX8 ? "NX8" : "NX6V2");
+                nx8_model_name(model), model_option(model));
         } else if (!settings_save_model((int)model)) {
             out("could not store the panel model\r\n");
         } else {

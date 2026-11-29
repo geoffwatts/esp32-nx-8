@@ -222,6 +222,7 @@ typedef struct {
     uint32_t send_windows_skipped;      /*!< decoded but the checksum did not match */
     uint32_t resyncs;           /*!< a message start arrived mid-message */
     uint32_t timeouts;          /*!< a message stopped part-way through */
+    uint32_t panel_event_replies;
     uint32_t poll_acks;         /*!< supervision polls answered */
     uint32_t poll_ack_failures; /*!< ...and ones we failed to answer */
     uint32_t commands_sent;
@@ -229,6 +230,12 @@ typedef struct {
 } nx8_panel_diag_t;
 
 void nx8_panel_get_diag(nx8_panel_diag_t *out_diag);
+
+/** Most recent R128 record index advertised since the bus became active. */
+esp_err_t nx8_panel_latest_event(uint8_t *index);
+
+/** Read one R128 record by index from the enrolled keypad address. */
+esp_err_t nx8_panel_read_event(uint8_t index, nx8_panel_event_t *event);
 
 /* ------------------------------------------------- installer programming */
 

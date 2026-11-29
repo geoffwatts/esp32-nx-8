@@ -22,6 +22,7 @@
 #include "nx8_panel/nx8_logic.h"
 #include "nx8_panel/nx8_panel.h"
 #include "nx8_panel/nx8_prog_table.h"
+#include "storage/settings.h"
 #include "ui/ui_nav.h"
 #include "ui/ui_theme.h"
 
@@ -196,9 +197,11 @@ static void create(void *arg) {
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(s_status, UI_COL_MUTED, 0);
 
+    nx8_model_t model = (nx8_model_t)settings_load_model();
+    bool installer_code_location = nx8_prog_location_locked(model, s_set->location);
     if (!have) {
         lv_label_set_text(s_status, "Could not read the current value");
-    } else if (nx8_prog_location_locked(s_set->location)) {
+    } else if (installer_code_location) {
         lv_label_set_text(s_status,
                           "This location holds the program code.\nIt is read-only here.");
     } else {
@@ -211,7 +214,7 @@ static void create(void *arg) {
     lv_obj_t *sl = lv_label_create(s_save);
     lv_label_set_text(sl, "Save");
     lv_obj_center(sl);
-    if (!have || nx8_prog_location_locked(s_set->location)) {
+    if (!have || installer_code_location) {
         lv_obj_add_state(s_save, LV_STATE_DISABLED);
     }
 

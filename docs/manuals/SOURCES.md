@@ -23,6 +23,30 @@ The NX-8 table currently shipped was generated from a differently-formatted copy
 of the NX-8 manual (`GEnetworks_nx8.pdf`, the Caddx-era typesetting) rather than
 from `NX-8.pdf` here. Regenerating from this copy will not reproduce it exactly.
 
+## Hills Reliance 8/12/128
+
+Download the [Hills installer manual](https://insideoutsecurity.com.au/wp-content/uploads/2019/03/Reliance-R8-R12-R128-Installer-Manual.pdf)
+as `docs/manuals/R128.pdf`. From the repository root, use Python with
+`pypdf==7.2.0` installed.
+
+```sh
+printf '%s  %s\n' \
+    b713bac2725ec45761c63ee2af2b5a0c45ea101cb3a3003cf3800fec97dca0cd \
+    docs/manuals/R128.pdf | shasum -a 256 -c
+python3 - <<'PYTHON' > docs/manuals/txt/R128.txt
+from pypdf import PdfReader
+
+for number, page in enumerate(PdfReader("docs/manuals/R128.pdf").pages, start=1):
+    text = page.extract_text(extraction_mode="layout")
+    print(f"\n=== PAGE {number} ===")
+    print(text.replace("Á", "*"))
+PYTHON
+tools/regen_tables.sh
+```
+
+The `Á` glyph in the manual's symbol font represents the keypad's `*` key.
+Keep the downloaded PDF and extracted text local.
+
 ## Keypad compatibility, which is what makes the family a family
 
 The NX-148E and NX-148E-RF keypads are documented as compatible with the NX-4,

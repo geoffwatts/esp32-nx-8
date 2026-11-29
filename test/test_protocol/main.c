@@ -103,6 +103,12 @@ void test_idle_is_polarity_independent(void);
 
 void test_location_data_is_hidden_but_its_identity_is_not(void);
 void test_a_read_request_is_printed_whole(void);
+
+/* test_history.c */
+void test_r128_history_reads_the_advertised_index(void);
+void test_r128_history_decodes_touchnav_entries(void);
+void test_r128_history_rejects_invalid_entries(void);
+void test_r128_history_payload_is_hidden_in_traces(void);
 void test_the_program_code_in_a_location_window_is_hidden(void);
 
 void test_parses_a_feature_selection_location(void);
@@ -142,6 +148,11 @@ void test_multi_column_bit_tables_are_read(void);
 
 void test_the_program_code_locations_are_locked(void);
 void test_ordinary_locations_are_not_locked(void);
+void test_the_reliance_locks_its_own_program_code(void);
+void test_r128_table_matches_what_the_panel_reported(void);
+void test_r128_zone_types_by_name(void);
+void test_r128_shared_bit_names(void);
+void test_r128_names_parse(void);
 
 void test_parse_records_how_much_was_fetched(void);
 void test_a_long_location_declares_more_than_one_window(void);
@@ -231,6 +242,10 @@ int main(void) {
     RUN_TEST(test_no_code_byte_is_ever_left_visible);
     RUN_TEST(test_location_data_is_hidden_but_its_identity_is_not);
     RUN_TEST(test_a_read_request_is_printed_whole);
+    RUN_TEST(test_r128_history_reads_the_advertised_index);
+    RUN_TEST(test_r128_history_decodes_touchnav_entries);
+    RUN_TEST(test_r128_history_rejects_invalid_entries);
+    RUN_TEST(test_r128_history_payload_is_hidden_in_traces);
     RUN_TEST(test_the_program_code_in_a_location_window_is_hidden);
 
     RUN_TEST(test_parses_a_feature_selection_location);
@@ -244,6 +259,11 @@ int main(void) {
     RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
     RUN_TEST(test_the_program_code_locations_are_locked);
     RUN_TEST(test_ordinary_locations_are_not_locked);
+    RUN_TEST(test_the_reliance_locks_its_own_program_code);
+    RUN_TEST(test_r128_table_matches_what_the_panel_reported);
+    RUN_TEST(test_r128_zone_types_by_name);
+    RUN_TEST(test_r128_shared_bit_names);
+    RUN_TEST(test_r128_names_parse);
     RUN_TEST(test_the_master_user_slot_is_locked);
     RUN_TEST(test_ordinary_user_slots_are_not_locked);
     RUN_TEST(test_parse_records_how_much_was_fetched);

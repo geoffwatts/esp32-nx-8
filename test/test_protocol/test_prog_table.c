@@ -346,3 +346,70 @@ void test_multi_column_bit_tables_are_read(void) {
     TEST_ASSERT_EQUAL_STRING("Sunday", sun);
     TEST_ASSERT_EQUAL_STRING("Saturday", sat);
 }
+
+/*
+ * Shapes a live Hills Reliance 128 reported on 2026-11-27 -- Feature 25's
+ * fourteen timers came back with the manual's factory defaults, which is as
+ * close to proof as a descriptor gets that the table is reading the right book.
+ * Feature 42 reported feature bits; its segment count was not captured.
+ */
+static const struct {
+    uint8_t location;
+    uint8_t segments;
+    uint8_t type;
+} VERIFIED_R128[] = {
+    {25, 14, 2}, {26, 4, 0}, {32, 4, 2},
+};
+
+void test_r128_table_matches_what_the_panel_reported(void) {
+    for (unsigned i = 0; i < sizeof(VERIFIED_R128) / sizeof(VERIFIED_R128[0]); i++) {
+        const nx8_prog_desc_t *d = nx8_prog_describe(NX8_MODEL_R128, VERIFIED_R128[i].location);
+
+        TEST_ASSERT_NOT_NULL(d);
+        TEST_ASSERT_EQUAL_UINT8(VERIFIED_R128[i].segments, d->segments);
+        TEST_ASSERT_EQUAL_UINT8(VERIFIED_R128[i].type, d->type);
+    }
+    TEST_ASSERT_EQUAL_UINT8(0, nx8_prog_describe(NX8_MODEL_R128, 42)->type);
+}
+
+/* Zone types are where a zone is disabled -- type 0 -- so they must be
+ * reachable by zone number and accept 0. */
+void test_r128_zone_types_by_name(void) {
+    const nx8_setting_t *s = nx8_setting_find(NX8_MODEL_R128, "zone-27-type");
+
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_EQUAL_UINT8(61, s->location);
+    TEST_ASSERT_EQUAL_UINT8(3, s->segment);
+    TEST_ASSERT_EQUAL_UINT8(0, s->bit);
+    TEST_ASSERT_EQUAL_UINT8(0, s->min);
+    TEST_ASSERT_EQUAL_UINT8(31, s->max);
+
+    s = nx8_setting_find(NX8_MODEL_R128, "zone-128-type");
+    TEST_ASSERT_NOT_NULL(s);
+    TEST_ASSERT_EQUAL_UINT8(137, s->location);
+    TEST_ASSERT_EQUAL_UINT8(8, s->segment);
+}
+
+/* The repeated tables name their bits through one shared copy. */
+void test_r128_shared_bit_names(void) {
+    TEST_ASSERT_EQUAL_STRING("Area 3", nx8_prog_bit_name(NX8_MODEL_R128, 62, 3, 3));
+    TEST_ASSERT_EQUAL_STRING("Area 8", nx8_prog_bit_name(NX8_MODEL_R128, 138, 8, 8));
+    TEST_ASSERT_EQUAL_STRING("Fire", nx8_prog_bit_name(NX8_MODEL_R128, 106, 1, 1));
+    TEST_ASSERT_EQUAL_STRING(nx8_prog_bit_name(NX8_MODEL_R128, 68, 2, 5),
+                             nx8_prog_bit_name(NX8_MODEL_R128, 70, 2, 5));
+    /* ...and only for the Reliance: location 62 means nothing of the sort on
+     * an NX-6V2. */
+    TEST_ASSERT_TRUE(nx8_prog_bit_name(NX8_MODEL_NX6V2, 62, 3, 3) == NULL ||
+                     strcmp(nx8_prog_bit_name(NX8_MODEL_NX6V2, 62, 3, 3), "Area 3"));
+}
+
+void test_r128_names_parse(void) {
+    nx8_model_t m;
+    TEST_ASSERT_TRUE(nx8_model_from_string("r128", &m));
+    TEST_ASSERT_EQUAL_INT(NX8_MODEL_R128, m);
+    TEST_ASSERT_TRUE(nx8_model_from_string("Reliance", &m));
+    TEST_ASSERT_EQUAL_INT(NX8_MODEL_R128, m);
+    TEST_ASSERT_EQUAL_STRING("Hills Reliance R128", nx8_model_name(NX8_MODEL_R128));
+    TEST_ASSERT_TRUE(nx8_model_from_string(nx8_model_name(NX8_MODEL_R128), &m));
+    TEST_ASSERT_EQUAL_INT(NX8_MODEL_R128, m);
+}

@@ -138,6 +138,10 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to) {
     *to = 0;
 
     switch (nx8_base_type(type)) {
+        case 0x63: /* Panel history is available through the authenticated console. */
+            *from = hdr;
+            *to = NX8_TRACE_HIDE_TO_END;
+            break;
         case 0x70:
             /* Panel -> keypad. Layout unknown, so blank the whole payload. */
             *from = 2;
@@ -223,5 +227,31 @@ bool nx8_prog_set_segment(nx8_prog_location_t *loc, int segment, uint8_t value) 
     if (segment >= NX8_PROG_WINDOW) return false;
 
     loc->data[segment] = value;
+    return true;
+}
+
+bool nx8_r128_event_cursor(const uint8_t *payload, int len, uint8_t *index) {
+    if (len != NX8_R128_EVENT_CURSOR_LEN || payload[0] != 2 ||
+        payload[1] != 0 || payload[2] != 1) return false;
+    *index = payload[3];
+    return true;
+}
+
+bool nx8_r128_event_parse(const uint8_t *payload, int len, nx8_panel_event_t *out) {
+    if (len != NX8_R128_EVENT_LEN || payload[0] != 1) return false;
+
+    nx8_panel_event_t event = {
+        .index = payload[1],
+        .type = payload[2],
+        .subject = payload[3],
+        .month = (payload[4] >> 5) | ((payload[5] & 1) << 3),
+        .day = (payload[5] >> 1) & 0x1f,
+        .hour = payload[4] & 0x1f,
+        .minute = payload[6] & 0x3f,
+    };
+    if (event.month < 1 || event.month > 12 || event.day < 1 ||
+        event.hour > 23 || event.minute > 59) return false;
+
+    *out = event;
     return true;
 }

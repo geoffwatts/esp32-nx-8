@@ -300,6 +300,26 @@ The touchscreen walks through setup:
 The keypad bus starts before the network, so the panel keeps working — and
 keeps answering supervision polls — with no Wi-Fi and no broker configured.
 
+### Hills Reliance programming
+
+Enable `CONFIG_NX8_TABLE_R128` in the **NX-8 panel** menu and select
+`model r128` in the authenticated console. Use this model with the Hills
+Reliance 8/12/128, sold as `NX-8-v2-HILLS`. The programming browser and
+console then use the Hills Feature numbers and setting names. Features 1
+and 2 hold the installer code and its authorisation and are write-protected.
+
+### R128 panel history
+
+With the R128 model selected, log in to the console and run
+`panel-events [n]`. It requests the newest records from the panel, up to
+30 at a time with a default of 10. Dates and times come from the panel.
+The `events` command shows this keypad's own flash log.
+
+The history request and reply were captured on a TouchNav. Acceptance
+from this firmware's enrolled keypad address still needs a live panel
+check. See [the bus protocol](docs/PROTOCOL.md#r128-panel-history) for
+the capture details.
+
 ### About the stored code
 
 The NetworX bus requires the user code inside the disarm message, so a code has

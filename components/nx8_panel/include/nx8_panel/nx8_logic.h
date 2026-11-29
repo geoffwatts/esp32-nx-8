@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "nx8_panel/nx8_prog_table.h"
+
 /* Internal target numbering, kept from the reference firmware. */
 #define NX8_TGT_AWAY 1
 #define NX8_TGT_STAY 2
@@ -142,20 +144,23 @@ static inline uint8_t nx8_base_type(uint8_t type) { return (uint8_t)(type & 0x7f
  */
 void nx8_trace_hide_range(uint8_t type, int *from, int *to);
 
-/**
- * Is this programming location too dangerous to write?
- *
- * Locations 42 and 43 hold the go-to-program code and its authorisation. They
- * are not secret -- anything on the bus can read location 42 without a
- * credential -- but they are the only way into keypad programming, and there is
- * no keypad-side recovery from losing them: the factory-default procedure
- * requires already being in programming mode, and neither manual documents a
- * jumper or a power-up reset.
- *
- * Enforced here rather than in whichever console command happens to be in
- * front of the user, because it was enforced in two of them and forgotten in
- * the third -- the named one, which is the one anybody would actually reach for.
- */
+/** R128 history reply payload, carried in keypad-bus message 0x63. */
+#define NX8_R128_EVENT_LEN 7
+typedef struct {
+    uint8_t index;
+    uint8_t type;
+    uint8_t subject;
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t minute;
+} nx8_panel_event_t;
+
+#define NX8_R128_EVENT_CURSOR_LEN 4
+
+bool nx8_r128_event_cursor(const uint8_t *payload, int len, uint8_t *index);
+bool nx8_r128_event_parse(const uint8_t *payload, int len, nx8_panel_event_t *out);
+
 /**
  * Is this user slot too dangerous to write?
  *
@@ -169,7 +174,9 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to);
  */
 static inline bool nx8_user_locked(uint8_t user) { return user == 1; }
 
-static inline bool nx8_prog_location_locked(uint8_t location) {
+/** Protect the installer code and authorisation at their model-specific locations. */
+static inline bool nx8_prog_location_locked(nx8_model_t model, uint8_t location) {
+    if (model == NX8_MODEL_R128) return location == 1 || location == 2;
     return location == 42 || location == 43;
 }
 
@@ -227,7 +234,7 @@ int nx8_prog_build_read(uint8_t module, uint8_t location, uint8_t *out);
  * tail belongs to whatever follows it in memory -- and a write stores the whole
  * window. The window handed back here therefore has to be one that was read
  * moments ago, modified in place: writing a stale one silently overwrites the
- * neighbouring locations, and location 42 is the go-to-program code.
+ * neighbouring locations, potentially including the installer code.
  *
  * @return bytes written, or -1 if the location is not one that was read.
  */

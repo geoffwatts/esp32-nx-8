@@ -23,6 +23,13 @@ config NX8_TABLE_NX6
     bool "NX-6"
     default n
 
+config NX8_TABLE_R128
+    bool "Hills Reliance 8/12/128 (NX-8-v2-HILLS)"
+    default n
+    help
+        Use the Hills programming map (called Features in the manual).
+        Select it at runtime with the console command 'model r128'.
+
 config NX8_TABLE_NX4
     bool "NX-4"
     default n

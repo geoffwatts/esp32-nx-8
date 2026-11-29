@@ -106,7 +106,7 @@ static uint8_t s_ack_poll[3] = {NX8_PANEL_ADDR, 0x44, 0x00};
  * Harmless while unenrolled, because the panel never addresses a 0x70 to us.
  * The moment it does, this is the difference between acknowledging and not.
  */
-static uint8_t s_ack_pin[2] = {NX8_PANEL_ADDR, 0x40};
+static const uint8_t s_ack_panel[2] = {NX8_PANEL_ADDR, 0x40};
 
 /*
  * Installer programming. One request is outstanding at a time: the caller fills
@@ -131,6 +131,19 @@ static uint8_t s_prog_tx[NX8_PROG_HDR + NX8_PROG_BODY];
 _Static_assert(sizeof(s_prog_tx) >= NX8_PROG_HDR + NX8_PROG_BODY, "prog tx buffer too small");
 static size_t s_prog_tx_len;
 static SemaphoreHandle_t s_prog_done;
+/* Callers own this lock through every request and reply in a transaction. */
+static SemaphoreHandle_t s_prog_mutex;
+static uint32_t s_prog_tx_generation; /* protected by s_cmd_mutex */
+static esp_err_t s_prog_tx_result;     /* protected by s_cmd_mutex */
+
+/* The history reply path is separate. The status mutex guards its cursor,
+ * reply and pending request. Neither bus task takes the transaction lock. */
+static SemaphoreHandle_t s_event_done;
+static int s_latest_event_index = -1;
+static int s_requested_event_index = -1;
+static uint32_t s_event_request_generation;
+static nx8_panel_event_t s_event_reply;
+static bool s_event_valid;
 /*
  * Given by the send task once a queued programming frame has actually reached
  * the wire. The queue is one slot deep and the transmit window only opens after
@@ -327,7 +340,7 @@ static void trace_symbol(uint16_t sym) {
      */
     if (s_trace_index == 1) {
         s_trace_type = (uint8_t)(sym & 0xff);
-        if (!s_trace_show_secrets) {
+        if (nx8_base_type(s_trace_type) == 0x63 || !s_trace_show_secrets) {
             nx8_trace_hide_range(s_trace_type, &s_trace_hide_from, &s_trace_hide_to);
         }
     }
@@ -650,7 +663,8 @@ static bool crc_ok(int len) {
      * stream of CRC failures means the bit time or the RX polarity is wrong,
      * whereas silence means the wiring is. Both used to look identical. */
     s_diag.crc_failures++;
-    trace_note("  <- CRC FAIL (want %02x %02x)", crc & 0xff, crc >> 8);
+    if (nx8_base_type(s_msg[1]) == 0x63) trace_note("  <- CRC FAIL");
+    else trace_note("  <- CRC FAIL (want %02x %02x)", crc & 0xff, crc >> 8);
     return false;
 }
 
@@ -710,6 +724,27 @@ static bool handle_status_message(void) {
     return clean;
 }
 
+static void handle_panel_event_reply(const uint8_t *payload) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool requested = payload[1] == s_requested_event_index;
+    uint32_t generation = s_event_request_generation;
+    xSemaphoreGive(s_mutex);
+    if (!requested) return;
+
+    trace_note("  panel event");
+    s_diag.panel_event_replies++;
+    esp_err_t err = nx8_bus_send(s_ack_panel, sizeof(s_ack_panel));
+    if (err != ESP_OK) ESP_LOGW(TAG, "panel event ack failed: %s", esp_err_to_name(err));
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (payload[1] == s_requested_event_index && generation == s_event_request_generation) {
+        s_event_valid = nx8_r128_event_parse(payload, NX8_R128_EVENT_LEN, &s_event_reply);
+        s_requested_event_index = -1;
+        xSemaphoreGive(s_event_done);
+    }
+    xSemaphoreGive(s_mutex);
+}
+
 static void handle_message_for_us(void) {
     const int hdr = s_hdr_len;
 
@@ -745,6 +780,12 @@ static void handle_message_for_us(void) {
                 if (s_prog_done) xSemaphoreGive(s_prog_done);
             }
             break;
+        case 0x63: /* R128 history record, captured in short form */
+            if (s_msg[1] == 0x63 && read_payload(hdr, hdr + NX8_R128_EVENT_LEN) &&
+                crc_ok(hdr + NX8_R128_EVENT_LEN)) {
+                handle_panel_event_reply(&s_msg[hdr]);
+            }
+            break;
         case 0x70: /* PIN echo, or the answer to a user-code query */
             if (read_payload(hdr, hdr + 6) && crc_ok(hdr + 6)) {
                 const uint8_t *p = &s_msg[hdr];
@@ -755,7 +796,7 @@ static void handle_message_for_us(void) {
                 s_user_reply.partitions = p[4];
                 s_user_reply_valid = true;
                 if (s_prog_done) xSemaphoreGive(s_prog_done);
-                esp_err_t err = nx8_bus_send(s_ack_pin, sizeof(s_ack_pin));
+                esp_err_t err = nx8_bus_send(s_ack_panel, sizeof(s_ack_panel));
                 if (err != ESP_OK) ESP_LOGW(TAG, "PIN echo ack failed: %s", esp_err_to_name(err));
             }
             break;
@@ -766,6 +807,7 @@ static void handle_message_for_us(void) {
 
 static void mark_bus(bool ok) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (!ok) s_latest_event_index = -1;
     bool changed = s_status.bus_ok != ok;
     s_status.bus_ok = ok;
     xSemaphoreGive(s_mutex);
@@ -976,6 +1018,16 @@ static void nx8_receive_task(void *arg) {
                     trace_note("  <- send window suppressed");
                 }
             }
+        } else if (s_msg[0] == NX8_PANEL_ADDR && s_msg[1] == 0x96 &&
+                   s_msg[2] == NX8_PANEL_ADDR) {
+            int end = s_hdr_len + NX8_R128_EVENT_CURSOR_LEN;
+            uint8_t index;
+            if (read_payload(s_hdr_len, end) && crc_ok(end) &&
+                nx8_r128_event_cursor(&s_msg[s_hdr_len], NX8_R128_EVENT_CURSOR_LEN, &index)) {
+                xSemaphoreTake(s_mutex, portMAX_DELAY);
+                s_latest_event_index = index;
+                xSemaphoreGive(s_mutex);
+            }
         } else if (s_msg[0] == s_cfg.keypad_addr && !s_surveying) {
             handle_message_for_us();
         } else {
@@ -1016,6 +1068,7 @@ static void nx8_send_task(void *arg) {
          * waiting on the answer, and it is rare. */
         xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
         size_t prog_len = s_prog_tx_len;
+        uint32_t generation = s_prog_tx_generation;
         uint8_t prog[sizeof(s_prog_tx)];
         if (prog_len) {
             memcpy(prog, s_prog_tx, prog_len);
@@ -1029,7 +1082,12 @@ static void nx8_send_task(void *arg) {
             if (perr != ESP_OK) {
                 ESP_LOGW(TAG, "programming request not sent: %s", esp_err_to_name(perr));
             }
-            xSemaphoreGive(s_prog_sent);
+            xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+            if (generation == s_prog_tx_generation) {
+                s_prog_tx_result = perr;
+                xSemaphoreGive(s_prog_sent);
+            }
+            xSemaphoreGive(s_cmd_mutex);
             continue;
         }
 
@@ -1269,9 +1327,12 @@ esp_err_t nx8_panel_init(const nx8_panel_config_t *config) {
     s_cmd_mutex = xSemaphoreCreateMutex();
     s_prog_done = xSemaphoreCreateBinary();
     s_prog_sent = xSemaphoreCreateBinary();
+    s_prog_mutex = xSemaphoreCreateMutex();
+    s_event_done = xSemaphoreCreateBinary();
     s_send_ok = xSemaphoreCreateBinary();
     s_acked = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(s_mutex && s_cmd_mutex && s_send_ok && s_acked && s_prog_done && s_prog_sent,
+    ESP_RETURN_ON_FALSE(s_mutex && s_cmd_mutex && s_send_ok && s_acked &&
+                        s_prog_done && s_prog_sent && s_prog_mutex && s_event_done,
                         ESP_ERR_NO_MEM, TAG, "no memory");
 
     memset(&s_status, 0, sizeof(s_status));
@@ -1316,15 +1377,15 @@ void nx8_panel_get_diag(nx8_panel_diag_t *out_diag) {
 #define NX8_PROG_TIMEOUT_MS 2000
 
 /**
- * Put a frame in the single-slot queue and wait until the send task has put it
- * on the wire, so the caller cannot overwrite it with its next request.
+ * Queue a frame and wait for the send result. The caller holds s_prog_mutex
+ * until the whole transaction completes.
  */
 static esp_err_t prog_queue(uint8_t type, const uint8_t *body, size_t len) {
     if (len + NX8_PROG_HDR > sizeof(s_prog_tx)) return ESP_ERR_INVALID_SIZE;
 
-    xSemaphoreTake(s_prog_sent, 0); /* flush a stale completion */
-
     xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+    xSemaphoreTake(s_prog_sent, 0);
+    s_prog_tx_generation++;
     s_prog_tx[0] = NX8_PANEL_ADDR;
     s_prog_tx[1] = type;
     s_prog_tx[2] = s_cfg.keypad_addr;
@@ -1332,14 +1393,63 @@ static esp_err_t prog_queue(uint8_t type, const uint8_t *body, size_t len) {
     s_prog_tx_len = len + NX8_PROG_HDR;
     xSemaphoreGive(s_cmd_mutex);
 
-    if (xSemaphoreTake(s_prog_sent, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
-        ESP_LOGW(TAG, "no transmit window for a programming frame");
-        return ESP_ERR_TIMEOUT;
+    bool sent = xSemaphoreTake(s_prog_sent, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) == pdTRUE;
+    xSemaphoreTake(s_cmd_mutex, portMAX_DELAY);
+    esp_err_t result = s_prog_tx_result;
+    if (!sent) {
+        s_prog_tx_len = 0;
+        s_prog_tx_generation++; /* Discard a completion from a frame already in flight. */
+        result = ESP_ERR_TIMEOUT;
     }
+    xSemaphoreGive(s_cmd_mutex);
+    if (!sent) ESP_LOGW(TAG, "no transmit window for a panel request");
+    return result;
+}
+
+esp_err_t nx8_panel_latest_event(uint8_t *index) {
+    if (!index) return ESP_ERR_INVALID_ARG;
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (settings_load_model() != NX8_MODEL_R128) return ESP_ERR_NOT_SUPPORTED;
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    int latest = s_latest_event_index;
+    xSemaphoreGive(s_mutex);
+    if (latest < 0) return ESP_ERR_NOT_FOUND;
+    *index = (uint8_t)latest;
     return ESP_OK;
 }
 
-esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *out) {
+esp_err_t nx8_panel_read_event(uint8_t index, nx8_panel_event_t *event) {
+    if (!event) return ESP_ERR_INVALID_ARG;
+    if (!s_ready || s_surveying) return ESP_ERR_INVALID_STATE;
+    if (settings_load_model() != NX8_MODEL_R128) return ESP_ERR_NOT_SUPPORTED;
+
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    xSemaphoreTake(s_event_done, 0);
+    s_requested_event_index = index;
+    s_event_request_generation++;
+    xSemaphoreGive(s_mutex);
+
+    const uint8_t body[] = {1, index};
+    esp_err_t err = prog_queue(0xa3, body, sizeof(body));
+    if (err == ESP_OK &&
+        xSemaphoreTake(s_event_done, pdMS_TO_TICKS(NX8_PROG_TIMEOUT_MS)) != pdTRUE) {
+        err = ESP_ERR_TIMEOUT;
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (err == ESP_OK) {
+        if (s_event_valid) *event = s_event_reply;
+        else err = ESP_ERR_INVALID_RESPONSE;
+    }
+    s_requested_event_index = -1;
+    xSemaphoreGive(s_mutex);
+    xSemaphoreGive(s_prog_mutex);
+    return err;
+}
+
+static esp_err_t prog_read_locked(uint8_t module, uint8_t location, nx8_prog_location_t *out) {
     uint8_t body[2];
     int n = nx8_prog_build_read(module, location, body);
 
@@ -1386,19 +1496,19 @@ esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *o
     return ESP_OK;
 }
 
-esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t value) {
+static esp_err_t prog_set_locked(uint8_t module, uint8_t location, int segment, uint8_t value) {
     nx8_prog_location_t loc;
     uint8_t body[3 + NX8_PROG_WINDOW];
 
     /* One gate, below every console command rather than beside some of them. */
-    if (nx8_prog_location_locked(location)) {
+    if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), location)) {
         ESP_LOGW(TAG, "refusing to write location %u", location);
         return ESP_ERR_NOT_ALLOWED;
     }
 
     /* Read immediately before writing: the window carries the neighbouring
      * locations and a stale copy would put stale bytes back into them. */
-    ESP_RETURN_ON_ERROR(nx8_prog_read(module, location, &loc), TAG, "read before write");
+    ESP_RETURN_ON_ERROR(prog_read_locked(module, location, &loc), TAG, "read before write");
 
     if (!nx8_prog_set_segment(&loc, segment, value)) return ESP_ERR_INVALID_ARG;
 
@@ -1417,13 +1527,29 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
      * that took it, unless the value actually changed. */
     vTaskDelay(pdMS_TO_TICKS(200));
     nx8_prog_location_t after;
-    ESP_RETURN_ON_ERROR(nx8_prog_read(module, location, &after), TAG, "read back");
+    ESP_RETURN_ON_ERROR(prog_read_locked(module, location, &after), TAG, "read back");
     if (after.data[segment] != value) {
         ESP_LOGE(TAG, "location %u segment %d still reads %u, wanted %u",
                  location, segment, after.data[segment], value);
         return ESP_ERR_INVALID_RESPONSE;
     }
     return ESP_OK;
+}
+
+esp_err_t nx8_prog_read(uint8_t module, uint8_t location, nx8_prog_location_t *out) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    esp_err_t result = prog_read_locked(module, location, out);
+    xSemaphoreGive(s_prog_mutex);
+    return result;
+}
+
+esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t value) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    esp_err_t result = prog_set_locked(module, location, segment, value);
+    xSemaphoreGive(s_prog_mutex);
+    return result;
 }
 
 /*
@@ -1458,7 +1584,7 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
  * The reply is a 0x70, the same type the panel uses to answer a go-to-program
  * request, so which one arrived is decided by what was last asked for.
  */
-esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out) {
+static esp_err_t user_read_locked(uint8_t user, nx8_user_t *out) {
     uint8_t body[1] = {user};
 
     s_user_reply_valid = false;
@@ -1474,7 +1600,7 @@ esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out) {
     return ESP_OK;
 }
 
-esp_err_t nx8_user_write(uint8_t user, const char *code) {
+static esp_err_t user_write_locked(uint8_t user, const char *code) {
     uint8_t body[5];
     size_t n = code ? strlen(code) : 0;
 
@@ -1488,7 +1614,7 @@ esp_err_t nx8_user_write(uint8_t user, const char *code) {
     /* Read first: the authority byte travels with the code and overwriting it
      * with a guess would change what the user is allowed to do. */
     nx8_user_t before;
-    esp_err_t err = nx8_user_read(user, &before);
+    esp_err_t err = user_read_locked(user, &before);
     if (err != ESP_OK) return err;
 
     body[0] = user;
@@ -1509,10 +1635,26 @@ esp_err_t nx8_user_write(uint8_t user, const char *code) {
     /* Verify: a write that was ignored looks exactly like one that took. */
     vTaskDelay(pdMS_TO_TICKS(400));
     nx8_user_t after;
-    ESP_RETURN_ON_ERROR(nx8_user_read(user, &after), TAG, "read back");
+    ESP_RETURN_ON_ERROR(user_read_locked(user, &after), TAG, "read back");
     if (after.present != (n != 0)) return ESP_ERR_INVALID_RESPONSE;
     if (n && strcmp(after.code, code) != 0) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
+}
+
+esp_err_t nx8_user_read(uint8_t user, nx8_user_t *out) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    esp_err_t result = user_read_locked(user, out);
+    xSemaphoreGive(s_prog_mutex);
+    return result;
+}
+
+esp_err_t nx8_user_write(uint8_t user, const char *code) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    esp_err_t result = user_write_locked(user, code);
+    xSemaphoreGive(s_prog_mutex);
+    return result;
 }
 
 /* ------------------------------------------------------------ zone bypass */
@@ -1522,7 +1664,7 @@ esp_err_t nx8_user_write(uint8_t user, const char *code) {
  * `d1 08 01` again to leave. */
 #define NX8_BTN_BYPASS 0x08
 
-esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
+static esp_err_t zone_bypass_locked(uint8_t zone, bool bypassed) {
     uint8_t enter[2] = {NX8_BTN_BYPASS, 0x01};
     uint8_t pick[1];
 
@@ -1550,6 +1692,14 @@ esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
         if (now == bypassed) return ESP_OK;
     }
     return ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_prog_mutex, portMAX_DELAY);
+    esp_err_t result = zone_bypass_locked(zone, bypassed);
+    xSemaphoreGive(s_prog_mutex);
+    return result;
 }
 
 const char *nx8_panel_error_text(esp_err_t err) {

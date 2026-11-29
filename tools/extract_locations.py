@@ -18,6 +18,7 @@ different shapes:
 Emitted as C so the firmware carries no parsing and no manual text.
 """
 
+from pathlib import Path
 import re
 import sys
 
@@ -44,13 +45,19 @@ def count(word):
 # fewer, so the NX-6V2's own manual is the better source for that family.
 #
 #   (key, display name, text file, parser, family)
+R128_TEXT = "docs/manuals/txt/R128.txt"
+PROG_TABLE = "components/nx8_panel/nx8_prog_table.c"
 PANELS = [
     ("nx4",   "NX-4",   "docs/manuals/txt/NX-4.txt",   "nx8",    "original"),
     ("nx6",   "NX-6",   "docs/manuals/txt/NX-6.txt",   "column", "original"),
-    ("nx8",   "NX-8",   "/tmp/nx8.txt",                "nx8",    "original"),
+    ("nx8",   "NX-8",   "docs/manuals/txt/NX-8.txt",   "nx8",    "original"),
     ("nx8e",  "NX-8E",  "docs/manuals/txt/NX-8E.txt",  "nx8",    "original"),
-    ("nx6v2", "NX-6V2", "/tmp/nx6.txt",                "nx6",    "v2"),
+    ("nx6v2", "NX-6V2", "docs/manuals/txt/NX-6V2.txt", "nx6",    "v2"),
+    # An NX-8 V2 underneath, but Hills renumbered every location ("Feature")
+    # for the Reliance, so it shares no table with anything else.
+    ("r128",  "Reliance 128", R128_TEXT, "r128", "hills"),
 ]
+NX6V2_TEXT = "docs/manuals/txt/NX-6V2.txt"
 
 
 def kind(text):
@@ -380,10 +387,41 @@ def categories_for(text, fallback):
     return own if len(own) > 6 else fallback
 
 
+# Reliance features whose bits are named by another feature's table.
+R128_ALIASES = {}
+# ...and those whose bits are names for the others, not settings themselves.
+R128_NAMES_ONLY = set()
+
+
+def load_r128(text):
+    """The Reliance manual, through its own parser: see tools/r128_manual.py."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("r128", "tools/r128_manual.py")
+    r128 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r128)
+
+    feats = r128.parse(text)
+    bad = r128.problems(feats)
+    if bad:
+        # A guessed shape is a write to the wrong segment on a live panel.
+        sys.exit("R128 manual: unresolved features:\n  " + "\n  ".join(bad))
+    descs = {n: (f.name, f.segments, f.type) for n, f in feats.items()}
+    R128_ALIASES.clear()
+    R128_ALIASES.update({n: f.alias for n, f in feats.items() if f.alias})
+    R128_NAMES_ONLY.clear()
+    R128_NAMES_ONLY.update(r128.names_only(feats))
+    bits = {(n, s, b): t for n, f in feats.items() for (s, b), t in f.bits.items()}
+    values = {(n, s): v for n, f in feats.items() for s, v in f.values.items()}
+    return descs, bits, list(r128.categories()), values
+
+
 def load(panel):
     """(descriptors, bits, categories) for one panel."""
     key, name, path, parser, family = panel
     text = open(path, errors="replace").read()
+    if parser == "r128":
+        descs, bits, cats, _ = load_r128(text)
+        return text, descs, bits, cats
     descs = PARSERS[parser](text)
     if key == "nx6v2":
         descs = expand_ranges(RANGES_NX6V2, descs)
@@ -406,14 +444,31 @@ def guard_for(key):
     return "CONFIG_NX8_TABLE_%s" % key.upper()
 
 
+def emit_saved_r128_block(declaration):
+    """Reuse one generated data block when the local Hills manual is absent."""
+    if Path(R128_TEXT).exists():
+        return False
+
+    start = "#if CONFIG_NX8_TABLE_R128\n" + declaration + "\n"
+    _, found, rest = Path(PROG_TABLE).read_text().partition(start)
+    block, end, _ = rest.partition("\n#endif\n")
+    if not found or not end:
+        sys.exit(f"Missing generated Hills data for {declaration}. See docs/manuals/SOURCES.md.")
+    print(found + block + end, end="")
+    return True
+
+
 if __name__ == "__main__":
     _NX6V2_CATEGORIES.extend(
-        parse_categories(open("/tmp/nx6.txt", errors="replace").read()))
+        parse_categories(open(NX6V2_TEXT, errors="replace").read()))
     PARSERS.update({"nx6": parse_nx6, "nx8": parse_nx8,
                     "column": parse_column, "leader": parse_leader})
 
     for panel in PANELS:
         key, name, path, parser, family = panel
+        if key == "r128" and emit_saved_r128_block("static const nx8_prog_desc_t s_desc_r128[] = {"):
+            print()
+            continue
         text, descs, bits, cats = load(panel)
 
         print("#if %s" % guard_for(key))
@@ -433,7 +488,7 @@ if __name__ == "__main__":
 
     # The five segments of zone-type attributes, printed once by the NX-6V2
     # manual and applied by it to every odd location in 110-169.
-    z = shared_zone_bits(open("/tmp/nx6.txt", errors="replace").read())
+    z = shared_zone_bits(open(NX6V2_TEXT, errors="replace").read())
     print("#if CONFIG_NX8_TABLE_NX6V2")
     print("static const nx8_prog_bit_t s_bits_zone_type[] = {")
     for (seg, bit) in sorted(z):
@@ -441,11 +496,22 @@ if __name__ == "__main__":
     print("};")
     print("#endif")
 
+    # Reliance features that repeat another's bit layout, looked up there.
+    alias_declaration = "static const struct { uint8_t location, source; } s_alias_r128[] = {"
+    if not emit_saved_r128_block(alias_declaration):
+        print("#if CONFIG_NX8_TABLE_R128")
+        print(alias_declaration)
+        for loc in sorted(R128_ALIASES):
+            print("    {%3d, %3d}," % (loc, R128_ALIASES[loc]))
+        print("};")
+        print("#endif")
+
     # Accessors, generated so they cannot drift from the panel list above.
     print()
     print("/* Which table each model uses. The V2 panels share the NX-6V2's. */")
     print("static const char *const s_model_names[NX8_MODEL_COUNT] = {")
-    for label in ("NX-6V2", "NX-8", "NX-4", "NX-6", "NX-8E", "NX-4V2", "NX-8V2"):
+    for label in ("NX-6V2", "NX-8", "NX-4", "NX-6", "NX-8E", "NX-4V2", "NX-8V2",
+                  "Hills Reliance R128"):
         print('    "%s",' % label)
     print("};")
     print()
@@ -458,7 +524,7 @@ if __name__ == "__main__":
     MAP = [("NX8_MODEL_NX6V2", "nx6v2"), ("NX8_MODEL_NX8", "nx8"),
            ("NX8_MODEL_NX4", "nx4"), ("NX8_MODEL_NX6", "nx6"),
            ("NX8_MODEL_NX8E", "nx8e"), ("NX8_MODEL_NX4V2", "nx6v2"),
-           ("NX8_MODEL_NX8V2", "nx6v2")]
+           ("NX8_MODEL_NX8V2", "nx6v2"), ("NX8_MODEL_R128", "r128")]
 
     for fn, ret, arr, extra in (
             ("nx8_prog_table", "const nx8_prog_desc_t *", "s_desc", "int *count"),
@@ -504,6 +570,18 @@ if __name__ == "__main__":
     print("                              int bit) {")
     print("    const nx8_prog_bit_t *t = NULL;")
     print("    int n = 0;")
+    print("#if CONFIG_NX8_TABLE_R128")
+    print("    /* Zone area selects and configuration groups share one table each. */")
+    print("    if (model == NX8_MODEL_R128) {")
+    print("        int an = (int)(sizeof(s_alias_r128) / sizeof(s_alias_r128[0]));")
+    print("        for (int i = 0; i < an; i++) {")
+    print("            if (s_alias_r128[i].location == location) {")
+    print("                location = s_alias_r128[i].source;")
+    print("                break;")
+    print("            }")
+    print("        }")
+    print("    }")
+    print("#endif")
     for enum, key in MAP:
         print("#if %s" % guard_for(key))
         print("    if (model == %s) {" % enum)

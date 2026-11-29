@@ -35,6 +35,10 @@ typedef enum {
     NX8_MODEL_NX8E,
     NX8_MODEL_NX4V2,
     NX8_MODEL_NX8V2,
+    /* Hills Reliance 8/12/128 (sold as NX-8-v2-HILLS). Hills renumbered every
+     * location -- the manual calls them Features -- so it has its own table.
+     * Appended rather than inserted: the model is stored in NVS by number. */
+    NX8_MODEL_R128,
     NX8_MODEL_COUNT,
 } nx8_model_t;
 
@@ -108,5 +112,6 @@ bool nx8_model_available(nx8_model_t model);
 /** "NX-6V2" or "NX-8". */
 const char *nx8_model_name(nx8_model_t model);
 
-/** Parse a model name; accepts "nx6v2", "nx-6v2", "nx8", "nx-8". */
+/** Parse a model name; accepts "nx6v2", "nx-6v2", "nx8", "nx-8", "r128" and
+ *  the like. */
 bool nx8_model_from_string(const char *s, nx8_model_t *out);
