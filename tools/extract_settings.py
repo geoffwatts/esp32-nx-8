@@ -28,7 +28,20 @@ _loc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_loc)
 
 
-def slug(text, used):
+def slug(text, used, prefix=""):
+    """prefix survives the trimming below: "a3-" in front of an area-3 option
+    is the part that tells it from the other seven areas' identical ones."""
+    if prefix:
+        rest = slug(text, set(), "")
+        while len(prefix + rest) > 28 and "-" in rest:
+            rest = rest.split("-", 1)[1]
+        s = (prefix + rest)[:28].strip("-")
+        base, n = s, 2
+        while s in used:
+            s = "%s-%d" % (base[:26], n)
+            n += 1
+        used.add(s)
+        return s
     s = text.lower()
     s = re.sub(r"\(.*?\)", " ", s)
     s = re.sub(r"\b(on|if|enables?|the|a|an|is|to|for|of|in|when|and|upon|during)\b", " ", s)
@@ -104,7 +117,8 @@ def numeric_segments(text, heading_re):
     return out
 
 
-def build(model, manual, bits, numerics, descs, cats=None, catlist=None):
+def build(model, manual, bits, numerics, descs, cats=None, catlist=None,
+          bitmask_values=False):
     """cats: the range list from parse_categories; catlist: filled with the
     ordered category names so the emitter can index into them."""
     used = set()
@@ -121,11 +135,17 @@ def build(model, manual, bits, numerics, descs, cats=None, catlist=None):
 
     for (loc, seg, bit) in sorted(bits):
         text = bits[(loc, seg, bit)]
-        rows.append((loc, seg, bit, 0, 1, cat_of(loc), slug(text, used), text))
+        am = re.match(r"Area (\d) (.+)", text) if bitmask_values else None
+        sl = slug(am.group(2), used, "a%s-" % am.group(1)) if am else slug(text, used)
+        rows.append((loc, seg, bit, 0, 1, cat_of(loc), sl, text))
         covered.add(loc)
     for (loc, seg) in sorted(numerics):
-        if descs.get(loc) and descs[loc][2] != 2:
-            continue  # the location is feature bits; this heading is not a value
+        if descs.get(loc) and descs[loc][2] != 2 and not (
+                bitmask_values and not any(k[0] == loc for k in bits)):
+            # The location is feature bits; this heading is not a value. Unless
+            # the parser named its segments as whole bitmasks on purpose --
+            # the Reliance's repeated area tables, whose bits live elsewhere.
+            continue
         name, lo, hi = numerics[(loc, seg)]
         rows.append((loc, seg, 0, lo, hi, cat_of(loc), slug(name, used), name))
         covered.add(loc)
@@ -188,11 +208,19 @@ if __name__ == "__main__":
 
     for panel in _loc.PANELS:
         key, name, path, parser, family = panel
+        if key == "r128" and _loc.emit_saved_r128_block("static const char *const s_cat_r128[] = {"):
+            print()
+            continue
         text, descs, bits, cats = _loc.load(panel)
 
         order = []
-        rows = build(key, text, bits, numeric_segments(text, SEG_SPLIT[parser]),
-                     descs, cats, order)
+        if parser == "r128":
+            numerics = _loc.load_r128(text)[3]
+            bits = {k: v for k, v in bits.items() if k[0] not in _loc.R128_NAMES_ONLY}
+        else:
+            numerics = numeric_segments(text, SEG_SPLIT[parser])
+        rows = build(key, text, bits, numerics, descs, cats, order,
+                     bitmask_values=(parser == "r128"))
 
         print("#if %s" % _loc.guard_for(key))
         print("static const char *const s_cat_%s[] = {" % key)

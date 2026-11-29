@@ -300,6 +300,18 @@ The touchscreen walks through setup:
 The keypad bus starts before the network, so the panel keeps working — and
 keeps answering supervision polls — with no Wi-Fi and no broker configured.
 
+### Hills Reliance 128
+
+Enable `CONFIG_NX8_TABLE_R128` in the **NX-8 panel** menu and select
+`model r128` in the authenticated console for the Hills Reliance 8/12/128
+(sold as `NX-8-v2-HILLS`). The programming browser and console then use the
+Hills Feature numbers and setting names, with Features 1 and 2 (the installer
+code and its authorisation) write-protected.
+
+Stay arming is disabled on `r128` and omitted from Home Assistant discovery
+because the legacy Stay button arms Away on this panel; Away and PIN disarm
+work normally. See [the bus protocol](docs/PROTOCOL.md#hills-reliance-128-arming--partial).
+
 ### About the stored code
 
 The NetworX bus requires the user code inside the disarm message, so a code has

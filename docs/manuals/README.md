@@ -27,6 +27,7 @@ What is **not** shared is what the locations mean.
 | NX-4V2 | V2 | — | — | — | — |
 | **NX-6V2** | V2 | **5 segments** | **6** | **7** | **14** |
 | NX-8V2 | V2 | — | — | — | — |
+| Hills Reliance 128 | Hills | Feature 23: 1 segment | 24: 1 | 37: 6 | 40: 6 |
 
 The NX-4 and the NX-6V2 disagree about the shape of every one of those. Reading
 an NX-4 with the NX-6V2 table would mislabel the settings, and writing to it
@@ -40,7 +41,9 @@ the table and complains when they disagree.
 Every panel has a table. `tools/regen_tables.sh` rebuilds them from the
 extracted text in `txt/`, which is vendored alongside the PDFs because
 `pdftotext` output shifts between versions, and a table you cannot reproduce is
-not generated -- it is hand-written with extra steps.
+not generated -- it is hand-written with extra steps. The Hills Reliance manual
+is not vendored here; when `txt/R128.txt` is absent the script preserves the
+checked-in Reliance block (see `SOURCES.md` to regenerate it locally).
 
 | Panel | Locations | Settings | Groups | Table |
 |---|---|---|---|---|
@@ -51,6 +54,7 @@ not generated -- it is hand-written with extra steps.
 | **NX-6V2** | **142** | **666** | **19** | its own, verified against hardware |
 | NX-4V2 | — | — | — | uses the NX-6V2 table |
 | NX-8V2 | — | — | — | uses the NX-6V2 table |
+| **Reliance 128** | **129** | **1133** | **17** | its own, spot-checked against hardware |
 
 Four typesettings, one per era: the NX-6V2 states each location's shape in
 prose, the NX-8/NX-8E/NX-4 put it in parentheses on the heading, the NX-6 uses a
@@ -61,6 +65,9 @@ every location this firmware read back against the descriptor byte the panel
 itself reports -- all ten agreed. The others are their manuals' word alone.
 Every read cross-checks the panel's descriptor against the table at runtime and
 says so when they disagree, which is the same check, applied continuously.
+
+Four Hills Reliance 128 descriptors (Features 25, 26, 32 and 42) have also been
+spot-checked against a live panel and agreed with the generated table.
 
 ### Why the V2 panels share a table
 
@@ -92,6 +99,28 @@ places the NX-6V2 puts them.
 That inheritance only decides which heading a setting appears under. The
 location, segment, data type and range each setting carries all come from that
 panel's own manual.
+
+### The Hills Reliance
+
+The Reliance 8/12/128 (sold as `NX-8-v2-HILLS`) uses the same programming
+read/write protocol as NetworX, but Hills renumbered every location — the
+manual calls them *Features* and partitions *Areas*. Feature 25 holds the
+system timers, Feature 61 holds the configuration groups for zones 25–32, and
+Features 1 and 2 hold the installer code and its authorisation.
+
+`tools/r128_manual.py` derives segment counts and types from the manual's
+defaults rows, bit lists, area tables and cross-references, and aborts if any
+feature remains unresolved.
+
+Features 25 (14 numerical segments), 26 (4 bitmask segments), 32 (4 numerical
+segments) and 42 (bitmasks) agreed with reads from a live R128. The table
+describes the full manual; the firmware reads up to two windows (16 segments)
+and edits within the first window (8 segments).
+
+Repeated zone area selections and configuration group features share bit labels
+from Features 19 and 68. The console exposes names such as `zone-27-areas` for
+the area bitmask and `zone-27-type` for the configuration group (0–31, with 0
+disabling the zone).
 
 ## Provenance and licence
 

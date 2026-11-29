@@ -72,6 +72,9 @@ nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx) {
      * its retries gets picked up again while the panel is mid-transition. */
     if (ctx->want == ctx->current) return NX8_SEND_CLEAR_TARGET;
 
+    /* Never fall back to the legacy Stay button on panels where it arms Away. */
+    if (ctx->want == NX8_TGT_STAY && ctx->stay_unavailable) return NX8_SEND_CLEAR_TARGET;
+
     if (ctx->want == NX8_TGT_OFF) {
         /*
          * The critical one. The disarm message is "code + off"; sending it to

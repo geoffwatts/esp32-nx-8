@@ -150,15 +150,33 @@ void test_an_unedited_round_trip_is_byte_identical(void) {
  * place now and this test is what keeps it there.
  */
 void test_the_program_code_locations_are_locked(void) {
-    TEST_ASSERT_TRUE(nx8_prog_location_locked(42));
-    TEST_ASSERT_TRUE(nx8_prog_location_locked(43));
+    for (int m = 0; m < NX8_MODEL_COUNT; m++) {
+        if (m == NX8_MODEL_R128) continue;
+        TEST_ASSERT_TRUE(nx8_prog_location_locked((nx8_model_t)m, 42));
+        TEST_ASSERT_TRUE(nx8_prog_location_locked((nx8_model_t)m, 43));
+    }
 }
 
 void test_ordinary_locations_are_not_locked(void) {
     const uint8_t open[] = {0, 23, 24, 25, 38, 39, 40, 41, 44, 110, 111, 206};
     for (unsigned i = 0; i < sizeof(open) / sizeof(open[0]); i++) {
-        TEST_ASSERT_FALSE(nx8_prog_location_locked(open[i]));
+        TEST_ASSERT_FALSE(nx8_prog_location_locked(NX8_MODEL_NX6V2, open[i]));
+        TEST_ASSERT_FALSE(nx8_prog_location_locked(NX8_MODEL_NX8, open[i]));
     }
+}
+
+/*
+ * The Reliance keeps the go-to-program code in Feature 1 and its authorisation
+ * in Feature 2. Its 42 and 43 are area 3 options and timers. A lock that only
+ * knew the NetworX numbers would guard two harmless settings and leave the
+ * real credential writable.
+ */
+void test_the_reliance_locks_its_own_program_code(void) {
+    TEST_ASSERT_TRUE(nx8_prog_location_locked(NX8_MODEL_R128, 1));
+    TEST_ASSERT_TRUE(nx8_prog_location_locked(NX8_MODEL_R128, 2));
+    TEST_ASSERT_FALSE(nx8_prog_location_locked(NX8_MODEL_R128, 42));
+    TEST_ASSERT_FALSE(nx8_prog_location_locked(NX8_MODEL_R128, 43));
+    TEST_ASSERT_FALSE(nx8_prog_location_locked(NX8_MODEL_R128, 61));
 }
 
 /*

@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "nx8_panel/nx8_prog_table.h"
+
 /* Internal target numbering, kept from the reference firmware. */
 #define NX8_TGT_AWAY 1
 #define NX8_TGT_STAY 2
@@ -97,6 +99,7 @@ typedef struct {
     int attempts;
     int max_attempts;
     bool require_ready_to_disarm;
+    bool stay_unavailable; /*!< legacy Stay arms Away on this model */
 } nx8_send_ctx_t;
 
 /**
@@ -143,20 +146,6 @@ static inline uint8_t nx8_base_type(uint8_t type) { return (uint8_t)(type & 0x7f
 void nx8_trace_hide_range(uint8_t type, int *from, int *to);
 
 /**
- * Is this programming location too dangerous to write?
- *
- * Locations 42 and 43 hold the go-to-program code and its authorisation. They
- * are not secret -- anything on the bus can read location 42 without a
- * credential -- but they are the only way into keypad programming, and there is
- * no keypad-side recovery from losing them: the factory-default procedure
- * requires already being in programming mode, and neither manual documents a
- * jumper or a power-up reset.
- *
- * Enforced here rather than in whichever console command happens to be in
- * front of the user, because it was enforced in two of them and forgotten in
- * the third -- the named one, which is the one anybody would actually reach for.
- */
-/**
  * Is this user slot too dangerous to write?
  *
  * User 1 is normally the master code -- the one that opens user programming at
@@ -169,7 +158,22 @@ void nx8_trace_hide_range(uint8_t type, int *from, int *to);
  */
 static inline bool nx8_user_locked(uint8_t user) { return user == 1; }
 
-static inline bool nx8_prog_location_locked(uint8_t location) {
+/**
+ * Is this programming location too dangerous to write?
+ *
+ * Locations 42 and 43 on NetworX (Features 1 and 2 on Hills Reliance) hold the
+ * go-to-program code and its authorisation. They are not secret -- anything on
+ * the bus can read them without a credential -- but they are the only way into
+ * keypad programming, and there is no keypad-side recovery from losing them:
+ * the factory-default procedure requires already being in programming mode, and
+ * neither manual documents a jumper or a power-up reset.
+ *
+ * Enforced here rather than in whichever console command happens to be in
+ * front of the user, because it was enforced in two of them and forgotten in
+ * the third -- the named one, which is the one anybody would actually reach for.
+ */
+static inline bool nx8_prog_location_locked(nx8_model_t model, uint8_t location) {
+    if (model == NX8_MODEL_R128) return location == 1 || location == 2;
     return location == 42 || location == 43;
 }
 
@@ -227,7 +231,7 @@ int nx8_prog_build_read(uint8_t module, uint8_t location, uint8_t *out);
  * tail belongs to whatever follows it in memory -- and a write stores the whole
  * window. The window handed back here therefore has to be one that was read
  * moments ago, modified in place: writing a stale one silently overwrites the
- * neighbouring locations, and location 42 is the go-to-program code.
+ * neighbouring locations, potentially including the installer code.
  *
  * @return bytes written, or -1 if the location is not one that was read.
  */

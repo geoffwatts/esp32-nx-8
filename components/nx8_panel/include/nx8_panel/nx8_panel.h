@@ -113,6 +113,11 @@ typedef enum {
 
 const char *nx8_source_name(nx8_source_t source);
 
+/** Whether this panel model supports Stay arming from this keypad. */
+bool nx8_panel_stay_supported(void);
+
+#define NX8_ERR_STAY_UNAVAILABLE 0x8100
+
 /**
  * @brief Queue an arm or disarm request; the send task issues it on the next
  *        free bus slot and retries until the panel acknowledges.
@@ -121,11 +126,12 @@ const char *nx8_source_name(nx8_source_t source);
  * An alarm that arms itself must never again be something the logs cannot
  * explain.
  *
- * @return ESP_OK                 request accepted
- *         ESP_ERR_INVALID_STATE  panel is already in that mode, or is armed and
- *                                would have to be disarmed first
- *         ESP_ERR_NOT_FINISHED   panel does not report "ready to arm"
- *         ESP_ERR_NOT_ALLOWED    disarm requested with no code stored
+ * @return ESP_OK                   request accepted
+ *         ESP_ERR_INVALID_STATE    panel is already in that mode, or is armed and
+ *                                  would have to be disarmed first
+ *         ESP_ERR_NOT_FINISHED     panel does not report "ready to arm"
+ *         ESP_ERR_NOT_ALLOWED      disarm requested with no code stored
+ *         NX8_ERR_STAY_UNAVAILABLE Stay disabled for the selected panel model
  */
 esp_err_t nx8_panel_arm_away(nx8_source_t source);
 esp_err_t nx8_panel_arm_stay(nx8_source_t source);

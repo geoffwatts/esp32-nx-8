@@ -77,6 +77,47 @@ void test_arms_stay_when_ready(void) {
     TEST_ASSERT_EQUAL(NX8_SEND_ARM_STAY, nx8_decide_send(&ctx));
 }
 
+/* On a Hills Reliance 128 the legacy Stay button arms Away instead. When Stay
+ * is marked unavailable, the send task must clear the target and never emit
+ * the legacy Stay button. */
+void test_refuses_stay_when_stay_is_unavailable(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stay_unavailable = true;
+    ctx.want = NX8_TGT_STAY;
+    TEST_ASSERT_EQUAL(NX8_SEND_CLEAR_TARGET, nx8_decide_send(&ctx));
+
+    ctx.ready_to_arm = false;
+    TEST_ASSERT_EQUAL(NX8_SEND_CLEAR_TARGET, nx8_decide_send(&ctx));
+
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_AWAY;
+    TEST_ASSERT_EQUAL(NX8_SEND_CLEAR_TARGET, nx8_decide_send(&ctx));
+}
+
+void test_stay_unavailable_keeps_away_and_pin_disarm(void) {
+    nx8_send_ctx_t ctx = base_ctx();
+    ctx.stay_unavailable = true;
+    ctx.want = NX8_TGT_AWAY;
+    ctx.code_set = false;
+    TEST_ASSERT_EQUAL(NX8_SEND_ARM_AWAY, nx8_decide_send(&ctx));
+
+    ctx.current = NX8_TGT_AWAY;
+    ctx.target = NX8_TGT_AWAY;
+    ctx.want = NX8_TGT_OFF;
+    TEST_ASSERT_EQUAL(NX8_SEND_NOTHING, nx8_decide_send(&ctx));
+
+    ctx.code_set = true;
+    TEST_ASSERT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+
+    /* A panel armed Stay at a physical keypad can still be disarmed with a PIN. */
+    ctx.current = NX8_TGT_STAY;
+    ctx.target = NX8_TGT_STAY;
+    TEST_ASSERT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+
+    ctx.current = NX8_TGT_OFF;
+    TEST_ASSERT_NOT_EQUAL(NX8_SEND_DISARM, nx8_decide_send(&ctx));
+}
+
 /* Ready-to-arm is what stops us arming a panel with an open door. */
 void test_does_not_arm_when_not_ready(void) {
     nx8_send_ctx_t ctx = base_ctx();

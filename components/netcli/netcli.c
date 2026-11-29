@@ -76,6 +76,19 @@ static void out_blob(const char *text, size_t len) {
 
 /* ------------------------------------------------------------- commands */
 
+/* The Kconfig option that compiles a model's table in. The V2 panels share the
+ * NX-6V2's. */
+static const char *model_option(nx8_model_t model) {
+    switch (model) {
+    case NX8_MODEL_NX8: return "NX8";
+    case NX8_MODEL_NX8E: return "NX8E";
+    case NX8_MODEL_NX6: return "NX6";
+    case NX8_MODEL_NX4: return "NX4";
+    case NX8_MODEL_R128: return "R128";
+    default: return "NX6V2";
+    }
+}
+
 static void cmd_help(bool authed) {
     out("\r\nNX-8 alarm panel console\r\n\r\n");
     out("Diagnostics (no login needed)\r\n");
@@ -96,7 +109,8 @@ static void cmd_help(bool authed) {
     out("  secrets on|off      show user codes in the bus trace, in clear;\r\n");
     out("                      resets to off when you disconnect\r\n");
     out("  unlock / lock       allow or forbid writes in this session\r\n");
-    out("  model [nx-6v2|nx-8] which panel family the location table describes\r\n");
+    out("  model [name]        which panel the location table describes\r\n");
+    out("                      e.g. nx-6v2, nx-8 or r128 (Hills Reliance)\r\n");
     out("  locations [text]    list documented locations, optionally filtered\r\n");
     out("  en                  configuration mode, grouped as the manual groups it\r\n");
     out("  bypass <zone> / unbypass <zone>\r\n");
@@ -383,7 +397,7 @@ static void cmd_set_named(nx8_model_t model, session_t *ses, const char *name,
         out("writes are locked -- 'unlock' first\r\n");
         return;
     }
-    if (nx8_prog_location_locked(found->location)) {
+    if (nx8_prog_location_locked(model, found->location)) {
         out("'%s' is in location %u, which holds the go-to-program code or its\r\n"
             "authorisation. This device will not write those.\r\n",
             found->text, found->location);
@@ -575,7 +589,7 @@ static void handle_line(char *line, session_t *ses) {
                     argc > 2 ? argv[2] : "");
             } else if (!strcmp(argv[1], "set") && !ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
-            } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(set->location)) {
+            } else if (!strcmp(argv[1], "set") && nx8_prog_location_locked(model, set->location)) {
                 out("'%s' lives in location %u, which holds the go-to-program\r\n"
                     "code or its authorisation. Losing those locks you out of\r\n"
                     "keypad programming with no recovery from the keypad, so this\r\n"
@@ -747,9 +761,10 @@ static void handle_line(char *line, session_t *ses) {
                 out("usage: prog bit <location> <segment> <bit 1-8> on|off\r\n");
             } else if (!ses->writes) {
                 out("writes are locked -- 'unlock' first\r\n");
-            } else if (n == 42 || n == 43) {
-                out("refusing: locations 42 and 43 are the go-to-program code\r\n"
-                    "and its authorisation.\r\n");
+            } else if (n < 0 || n > UINT8_MAX) {
+                out("location must be 0-255\r\n");
+            } else if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), (uint8_t)n)) {
+                out("refusing: location %d holds the installer code or its authorisation.\r\n", n);
             } else if (nx8_prog_read(0, (uint8_t)n, &loc) != ESP_OK) {
                 out("could not read location %d\r\n", n);
             } else if (seg > loc.segments) {
@@ -832,13 +847,10 @@ static void handle_line(char *line, session_t *ses) {
 
             if (argc < 5 || val < 0 || val > 255 || seg < 1) {
                 out("usage: prog set <location> <segment> <value>\r\n");
-            } else if (n == 42 || n == 43) {
-                /* The credential that gates all of this. Losing it means the
-                 * panel cannot be programmed again from the keypad at all. */
-                out("refusing: locations 42 and 43 are the go-to-program code and\r\n"
-                    "its authorisation. Getting those wrong locks you out of your\r\n"
-                    "own panel with no keypad-side recovery. Change them at the\r\n"
-                    "keypad, where you can see what you are doing.\r\n");
+            } else if (n < 0 || n > UINT8_MAX) {
+                out("location must be 0-255\r\n");
+            } else if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), (uint8_t)n)) {
+                out("refusing: location %d holds the installer code or its authorisation.\r\n", n);
             } else {
                 esp_err_t err = nx8_prog_set(0, (uint8_t)n, seg - 1, (uint8_t)val);
                 out(err == ESP_OK ? "location %u segment %d = %u, verified\r\n"
@@ -860,17 +872,19 @@ static void handle_line(char *line, session_t *ses) {
                     "Reading and writing them by number still works.\r\n");
             }
             out("compiled in:");
-            if (nx8_model_available(NX8_MODEL_NX6V2)) out(" NX-6V2");
-            if (nx8_model_available(NX8_MODEL_NX8)) out(" NX-8");
+            for (int m = 0; m < NX8_MODEL_COUNT; m++) {
+                if (nx8_model_available((nx8_model_t)m)) out(" %s", nx8_model_name((nx8_model_t)m));
+            }
             out("\r\n");
         } else if (!nx8_model_from_string(argv[1], &model)) {
-            out("unknown model; use nx-6v2 or nx-8\r\n");
+            out("unknown model; use nx-6v2, nx-4v2, nx-8v2, nx-4, nx-6, nx-8, nx-8e\r\n"
+                "or r128 (Hills Reliance)\r\n");
         } else if (!nx8_model_available(model)) {
             /* Selecting a family whose tables were left out of the build would
              * silently turn every name and range into nothing. */
             out("this build does not carry the %s tables.\r\n"
                 "Enable CONFIG_NX8_TABLE_%s and reflash.\r\n",
-                nx8_model_name(model), model == NX8_MODEL_NX8 ? "NX8" : "NX6V2");
+                nx8_model_name(model), model_option(model));
         } else if (!settings_save_model((int)model)) {
             out("could not store the panel model\r\n");
         } else {

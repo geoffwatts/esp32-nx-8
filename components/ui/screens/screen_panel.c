@@ -121,7 +121,13 @@ static void confirm_arm(bool away) {
 
 static void arm_away_cb(lv_event_t *e) { confirm_arm(true); }
 
-static void arm_stay_cb(lv_event_t *e) { confirm_arm(false); }
+static void arm_stay_cb(lv_event_t *e) {
+    if (!nx8_panel_stay_supported()) {
+        do_arm(false);
+        return;
+    }
+    confirm_arm(false);
+}
 
 static void disarm_cb(lv_event_t *e) {
     esp_err_t err = nx8_panel_disarm(NX8_SRC_TOUCH);

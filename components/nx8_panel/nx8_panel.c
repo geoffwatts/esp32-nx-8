@@ -1045,6 +1045,7 @@ static void nx8_send_task(void *arg) {
             .attempts = s_attempts,
             .max_attempts = NX8_MAX_SEND_ATTEMPTS,
             .require_ready_to_disarm = NX8_REQUIRE_READY_TO_DISARM,
+            .stay_unavailable = !nx8_panel_stay_supported(),
         };
 
         /* The decision itself is pure and lives in nx8_logic.c, where its
@@ -1128,6 +1129,10 @@ const char *nx8_source_name(nx8_source_t source) {
     }
 }
 
+bool nx8_panel_stay_supported(void) {
+    return settings_load_model() != NX8_MODEL_R128;
+}
+
 static esp_err_t request_target(int target, nx8_source_t source) {
     static const char *names[] = {"?", "arm away", "arm stay", "disarm"};
     const char *what = (target >= 1 && target <= 3) ? names[target] : "?";
@@ -1151,7 +1156,8 @@ static esp_err_t request_target(int target, nx8_source_t source) {
     /* Only ever move between disarmed and an armed mode, never between two
      * armed modes -- the panel will not accept that without a disarm first. */
     esp_err_t reject = ESP_OK;
-    if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
+    if (target == NX8_TGT_STAY && !nx8_panel_stay_supported()) reject = NX8_ERR_STAY_UNAVAILABLE;
+    else if (target != NX8_TGT_OFF && s_currentstate != NX8_TGT_OFF) reject = ESP_ERR_INVALID_STATE;
     else if (target == NX8_TGT_OFF && s_currentstate == NX8_TGT_OFF) reject = ESP_ERR_NOT_SUPPORTED;
     else if (target == NX8_TGT_OFF && !s_code_set) reject = ESP_ERR_NOT_ALLOWED;
     else if (target != NX8_TGT_OFF && !s_r2arm) reject = ESP_ERR_NOT_FINISHED;
@@ -1391,7 +1397,7 @@ esp_err_t nx8_prog_set(uint8_t module, uint8_t location, int segment, uint8_t va
     uint8_t body[3 + NX8_PROG_WINDOW];
 
     /* One gate, below every console command rather than beside some of them. */
-    if (nx8_prog_location_locked(location)) {
+    if (nx8_prog_location_locked((nx8_model_t)settings_load_model(), location)) {
         ESP_LOGW(TAG, "refusing to write location %u", location);
         return ESP_ERR_NOT_ALLOWED;
     }
@@ -1560,9 +1566,10 @@ const char *nx8_panel_error_text(esp_err_t err) {
          * initialised" and "no status decoded yet", so a disarm refused for the
          * one reason that is not an error at all -- the panel is already
          * disarmed -- used to come back as the nonsensical "Disarm first". */
-        case ESP_ERR_NOT_SUPPORTED:  return "Already disarmed";
-        case ESP_ERR_NOT_FINISHED:   return "Not ready to arm";
-        case ESP_ERR_NOT_ALLOWED:    return "No code stored";
-        default:                     return esp_err_to_name(err);
+        case ESP_ERR_NOT_SUPPORTED:    return "Already disarmed";
+        case ESP_ERR_NOT_FINISHED:     return "Not ready to arm";
+        case ESP_ERR_NOT_ALLOWED:      return "No code stored";
+        case NX8_ERR_STAY_UNAVAILABLE: return "Stay disabled for this panel";
+        default:                       return esp_err_to_name(err);
     }
 }

@@ -278,6 +278,25 @@ that follows.
 The panic buttons were deliberately not mapped. They are two-key holds that fire
 the siren immediately, and there is no safe way to probe them on a live panel.
 
+### Hills Reliance 128 arming — partial
+
+On a live Hills Reliance 128, the legacy `0xd1` Stay button (`08 d1 <addr> 00 01`)
+is acknowledged by the panel but arms **Away** after the exit delay. Away
+(`0xd1`, button `0x02`) and PIN Disarm (`0xd0`, function `0x00`) work as on
+NetworX.
+
+Observed on a Hills TouchNav keypad (unverified from an ESP32): Partial arming
+sends a second `0xd0` frame after the initial arm request, after which the
+panel reports Stay and settles in Armed Stay:
+
+```
+08 d0 c0 02 01 12 82 62
+```
+
+Standalone replay of this frame from an ESP32 keypad address has not been
+verified to arm Stay, so the firmware disables Stay when the `r128` model is
+selected rather than risking an unintended Away arm.
+
 ### `0xd0` — code plus function
 
 Byte 3 is the function, byte 4 the partition mask, bytes 5–6 the packed code.
@@ -320,8 +339,10 @@ c0 70    | ff 05 60 00 08 ff    ACCEPTED: 0xff, then the *stored* record
 ```
 
 On acceptance the trailing bytes are not an echo — they are the contents of
-locations 42 and 43, the stored go-to-program code and its authorisation. A
-refusal returns what you sent with zero authority instead.
+locations 42 and 43 on NetworX, the stored go-to-program code and its
+authorisation (Features 1 and 2 on Hills Reliance). A refusal returns what you
+sent with zero authority instead. The firmware write-protects those two
+locations for the selected panel model.
 
 ### Programming mode is not required — verified
 

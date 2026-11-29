@@ -39,6 +39,8 @@ void test_disarms_an_armed_panel(void);
 void test_does_not_disarm_without_a_code(void);
 void test_arms_away_when_ready(void);
 void test_arms_stay_when_ready(void);
+void test_refuses_stay_when_stay_is_unavailable(void);
+void test_stay_unavailable_keeps_away_and_pin_disarm(void);
 void test_does_not_arm_when_not_ready(void);
 void test_disarms_even_when_not_ready(void);
 void test_ready_gate_on_disarm_can_be_restored(void);
@@ -142,6 +144,11 @@ void test_multi_column_bit_tables_are_read(void);
 
 void test_the_program_code_locations_are_locked(void);
 void test_ordinary_locations_are_not_locked(void);
+void test_the_reliance_locks_its_own_program_code(void);
+void test_r128_table_matches_what_the_panel_reported(void);
+void test_r128_zone_types_by_name(void);
+void test_r128_shared_bit_names(void);
+void test_r128_names_parse(void);
 
 void test_parse_records_how_much_was_fetched(void);
 void test_a_long_location_declares_more_than_one_window(void);
@@ -181,6 +188,8 @@ int main(void) {
     RUN_TEST(test_does_not_disarm_without_a_code);
     RUN_TEST(test_arms_away_when_ready);
     RUN_TEST(test_arms_stay_when_ready);
+    RUN_TEST(test_refuses_stay_when_stay_is_unavailable);
+    RUN_TEST(test_stay_unavailable_keeps_away_and_pin_disarm);
     RUN_TEST(test_does_not_arm_when_not_ready);
     RUN_TEST(test_disarms_even_when_not_ready);
     RUN_TEST(test_ready_gate_on_disarm_can_be_restored);
@@ -244,6 +253,11 @@ int main(void) {
     RUN_TEST(test_an_unedited_round_trip_is_byte_identical);
     RUN_TEST(test_the_program_code_locations_are_locked);
     RUN_TEST(test_ordinary_locations_are_not_locked);
+    RUN_TEST(test_the_reliance_locks_its_own_program_code);
+    RUN_TEST(test_r128_table_matches_what_the_panel_reported);
+    RUN_TEST(test_r128_zone_types_by_name);
+    RUN_TEST(test_r128_shared_bit_names);
+    RUN_TEST(test_r128_names_parse);
     RUN_TEST(test_the_master_user_slot_is_locked);
     RUN_TEST(test_ordinary_user_slots_are_not_locked);
     RUN_TEST(test_parse_records_how_much_was_fetched);
