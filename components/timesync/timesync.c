@@ -1,6 +1,7 @@
 #include "timesync/timesync.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@ static const char *TAG = "timesync";
 #define PLAUSIBLE_EPOCH 1700000000 /* Nov 2023 */
 
 static bool s_started;
+static atomic_bool s_sntp_received;
 static char s_tz[SETTINGS_TZ_LEN];
 
 static void apply_tz(void) {
@@ -29,6 +31,7 @@ static void on_sync(struct timeval *tv) {
 
     timesync_now_string(now, sizeof(now));
     ESP_LOGI(TAG, "clock set: %s", now);
+    atomic_store(&s_sntp_received, true);
 }
 
 esp_err_t timesync_start(void) {
@@ -72,6 +75,8 @@ bool timesync_valid(void) {
     time_t now = time(NULL);
     return now > PLAUSIBLE_EPOCH;
 }
+
+bool timesync_received(void) { return atomic_load(&s_sntp_received) && timesync_valid(); }
 
 esp_err_t timesync_set_timezone(const char *posix_tz) {
     if (!posix_tz || !posix_tz[0] || strlen(posix_tz) >= SETTINGS_TZ_LEN) {

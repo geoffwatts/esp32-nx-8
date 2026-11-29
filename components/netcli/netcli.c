@@ -187,6 +187,9 @@ static void cmd_stats(void) {
         panel.send_windows_skipped);
     out("polls    answered %" PRIu32 "  missed %" PRIu32 "\r\n",
         panel.poll_acks, panel.poll_ack_failures);
+    out("clock    sent %" PRIu32 "  acknowledged %" PRIu32 "  send failures %" PRIu32
+        "  in sync %" PRIu32 "\r\n",
+        panel.clock_frames_sent, panel.clock_acks, panel.clock_send_failures, panel.clock_in_sync);
     out("commands sent %" PRIu32 "  given up %" PRIu32 "\r\n",
         panel.commands_sent, panel.commands_abandoned);
     out("bus      symbols %" PRIu32 "  framing %" PRIu32 "  overrun %" PRIu32 "\r\n",

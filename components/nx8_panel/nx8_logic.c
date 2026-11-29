@@ -40,6 +40,85 @@ int nx8_target_from_partition(const nx8_partition_t *p) {
     return p->stay ? NX8_TGT_STAY : NX8_TGT_AWAY;
 }
 
+/* Cumulative days before each month in a common year, with the year end last. */
+static const uint16_t s_clock_month_start[] = {
+    0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365,
+};
+
+bool nx8_r128_clock_parse(const uint8_t *payload, int len, nx8_panel_clock_t *out) {
+    if (len != NX8_R128_CLOCK_STATUS_LEN) return false;
+
+    nx8_panel_clock_t clock = {
+        .second = payload[5],
+        .minute = payload[6],
+        .hour = payload[7],
+        .day = payload[8],
+        .month = payload[9] >> 4,
+    };
+    if (clock.month < 1 || clock.month > 12 || clock.day < 1 ||
+        clock.hour > 23 || clock.minute > 59 || clock.second > 59) return false;
+
+    int month_days = s_clock_month_start[clock.month] - s_clock_month_start[clock.month - 1];
+    if (clock.month == 2) month_days++;  /* The report has no year. */
+    if (clock.day > month_days) return false;
+    *out = clock;
+    return true;
+}
+
+static bool clock_is_leap_year(int year) {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+static int clock_day_of_year(int month, int day, bool leap_year) {
+    return s_clock_month_start[month - 1] + day - 1 + (month > 2 && leap_year);
+}
+
+bool nx8_r128_clock_needs_sync(const nx8_panel_clock_t *panel, const struct tm *local,
+                              unsigned sample_age_seconds) {
+    int year = local->tm_year + 1900;
+    int local_month = local->tm_mon + 1;
+    bool local_leap = clock_is_leap_year(year);
+    int report_year = year;
+    int report_day_offset = 0;
+    if (local_month == 1 && panel->month == 12) {
+        report_year--;
+        report_day_offset = -(365 + clock_is_leap_year(report_year));
+    } else if (local_month == 12 && panel->month == 1) {
+        report_year++;
+        report_day_offset = 365 + local_leap;
+    }
+
+    bool report_leap = clock_is_leap_year(report_year);
+    /* February 29 cannot match any date in the inferred common year. */
+    if (panel->month == 2 && panel->day == 29 && !report_leap) return true;
+
+    /* Compare the displayed times on the same civil calendar. Converting each
+     * to an epoch can normalize an hour skipped by a DST change. */
+    int local_day = clock_day_of_year(local_month, local->tm_mday, local_leap);
+    int report_day = report_day_offset + clock_day_of_year(panel->month, panel->day, report_leap);
+    int drift_minutes = ((local_day - report_day) * 24 + local->tm_hour - panel->hour) * 60 +
+                        local->tm_min - panel->minute;
+    int64_t drift_seconds = (int64_t)drift_minutes * 60 + local->tm_sec - panel->second -
+                            sample_age_seconds;
+    return drift_seconds >= 60 || drift_seconds <= -60;
+}
+
+void nx8_clock_build_body(const struct tm *local, uint8_t out[NX8_CLOCK_BODY_LEN]) {
+    out[0] = 0xb0;
+    out[1] = 0x70;
+    out[2] = 5;
+    out[3] = ((local->tm_mon + 1) << 4) | (local->tm_wday + 1);
+    out[4] = local->tm_mday;
+    out[5] = local->tm_year % 100;
+    out[6] = local->tm_hour;
+    out[7] = local->tm_min;
+    /* The TouchNav supplied these trailing bytes on both captured writes.
+     * They are outside the five-byte count. */
+    out[8] = 0x2e;
+    out[9] = 0;
+    out[10] = 0;
+}
+
 uint64_t nx8_zone_bitmap(const uint8_t *msg, int zone_count) {
     uint64_t bits = 0;
 

@@ -5,6 +5,7 @@
 
 #include <inttypes.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "timesync/timesync.h"
 
 static const char *TAG = "nx8_panel";
 
@@ -375,6 +377,14 @@ static nx8_survey_t s_survey;
 static bool s_surveying;
 static int64_t s_survey_end_us;
 static int64_t s_last_polled_us;  /*!< when the panel last polled *us* */
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+/* A completed reply is stronger evidence of supervision than the poll timer,
+ * which is also seeded at startup before the panel has polled us. */
+static atomic_bool s_clock_supervised;
+static atomic_bool s_clock_panel_idle;
+static nx8_panel_clock_t s_panel_clock;  /* guarded by s_mutex */
+static int64_t s_panel_clock_sample_us;
+#endif
 static int64_t s_last_survey_us;
 static bool s_addr_committed;
 
@@ -440,6 +450,9 @@ static void parse_partition(void) {
     /* The acceptance beep and the "valid PIN accepted" flag both mean the panel
      * is mid-transition, so its armed bit cannot be trusted this instant. */
     const bool stable = (f5 & 0x90) == 0;
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+    atomic_store(&s_clock_panel_idle, stable && !armed && !alarm && !entry && !exit_delay);
+#endif
     s_stable = stable;
 
     s_r2arm = (f5 & 0x04) != 0;
@@ -691,7 +704,20 @@ static bool handle_status_message(void) {
             }
             break;
         case 0x01:
-            if (read_payload(2, 12)) clean = crc_ok(12);
+            if (read_payload(2, 2 + NX8_R128_CLOCK_STATUS_LEN)) {
+                clean = crc_ok(2 + NX8_R128_CLOCK_STATUS_LEN);
+            }
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+            if (clean) {
+                nx8_panel_clock_t clock;
+                if (nx8_r128_clock_parse(&s_msg[2], NX8_R128_CLOCK_STATUS_LEN, &clock)) {
+                    xSemaphoreTake(s_mutex, portMAX_DELAY);
+                    s_panel_clock = clock;
+                    s_panel_clock_sample_us = esp_timer_get_time();
+                    xSemaphoreGive(s_mutex);
+                }
+            }
+#endif
             break;
         case 0x00: case 0x02: case 0x03: case 0x05: case 0x06:
         case 0x08: case 0x09: case 0x0a: case 0x0b: case 0x0c:
@@ -720,6 +746,9 @@ static void handle_message_for_us(void) {
 
             int64_t t0 = esp_timer_get_time();
             esp_err_t err = nx8_bus_send(s_ack_poll, sizeof(s_ack_poll));
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+            atomic_store(&s_clock_supervised, err == ESP_OK);
+#endif
             if (err != ESP_OK) {
                 s_diag.poll_ack_failures++;
                 ESP_LOGW(TAG, "could not answer supervision poll (%" PRIu32 " so far): %s",
@@ -765,8 +794,17 @@ static void handle_message_for_us(void) {
 }
 
 static void mark_bus(bool ok) {
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+    if (!ok) {
+        atomic_store(&s_clock_supervised, false);
+        atomic_store(&s_clock_panel_idle, false);
+    }
+#endif
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     bool changed = s_status.bus_ok != ok;
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+    if (!ok) s_panel_clock_sample_us = 0;
+#endif
     s_status.bus_ok = ok;
     xSemaphoreGive(s_mutex);
 
@@ -813,6 +851,9 @@ static void survey_finish(void) {
 }
 
 static void survey_start(const char *why) {
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+    atomic_store(&s_clock_supervised, false);
+#endif
     ESP_LOGW(TAG, "surveying the bus for a free keypad address (%s)", why);
     evlog_add(EVLOG_BUS, "address survey: %s", why);
     nx8_survey_reset(&s_survey);
@@ -1006,6 +1047,56 @@ static void abandon_target(int want, const char *why) {
     s_attempts = 0;
 }
 
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+/* Runs on the transmit task, after the foreground commands have had their turn. */
+static void send_panel_clock_if_due(void) {
+    static int64_t next_write_us;
+
+    int64_t now_us = esp_timer_get_time();
+    if (now_us < next_write_us || !atomic_load(&s_clock_supervised) ||
+        !atomic_load(&s_clock_panel_idle) || s_new_target != NX8_TGT_OFF ||
+        !timesync_received()) return;
+
+    /* Leave the slot alone if a status reader is holding the snapshot lock. */
+    if (xSemaphoreTake(s_mutex, 0) != pdTRUE) return;
+    nx8_panel_clock_t panel_clock = s_panel_clock;
+    int64_t sampled_us = s_panel_clock_sample_us;
+    xSemaphoreGive(s_mutex);
+
+    int64_t age_us = esp_timer_get_time() - sampled_us;
+    if (!sampled_us || age_us > 10 * 1000000LL) return;
+    time_t now = time(NULL);
+    struct tm local;
+    if (!localtime_r(&now, &local)) return;
+
+    if (!nx8_r128_clock_needs_sync(&panel_clock, &local, (unsigned)(age_us / 1000000))) {
+        s_diag.clock_in_sync++;
+        next_write_us = now_us + 60 * 1000000LL;
+        return;
+    }
+
+    uint8_t msg[3 + NX8_CLOCK_BODY_LEN] = {NX8_PANEL_ADDR, 0xe0, s_cfg.keypad_addr};
+    nx8_clock_build_body(&local, &msg[3]);
+    if (s_trace) ESP_LOGI(TAG, "      TX -> panel clock write");
+    xSemaphoreTake(s_acked, 0);
+    if (nx8_bus_send(msg, sizeof(msg)) != ESP_OK) {
+        s_diag.clock_send_failures++;
+        next_write_us = now_us + 30 * 1000000LL;
+        return;
+    }
+
+    s_diag.clock_frames_sent++;
+    next_write_us = now_us + 3600 * 1000000LL;
+
+    /* Consume this write's generic ACK before another command uses it. */
+    if (xSemaphoreTake(s_acked, pdMS_TO_TICKS(NX8_ACK_TIMEOUT_MS)) == pdTRUE) {
+        s_diag.clock_acks++;
+    }
+    /* A transmit opportunity that arrived during the wait may have passed. */
+    xSemaphoreTake(s_send_ok, 0);
+}
+#endif
+
 static void nx8_send_task(void *arg) {
     /* Deliberately NOT watchdogged: it blocks on s_send_ok until the panel
      * offers a slot, which on a quiet bus is legitimately a long time. */
@@ -1054,6 +1145,9 @@ static void nx8_send_task(void *arg) {
 
         switch (action) {
             case NX8_SEND_NOTHING:
+#if CONFIG_NX8_SYNC_PANEL_CLOCK
+                send_panel_clock_if_due();
+#endif
                 continue;
             case NX8_SEND_CLEAR_TARGET:
                 /* `want` was read at the top of this iteration; a request that

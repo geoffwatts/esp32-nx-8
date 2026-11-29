@@ -276,6 +276,22 @@ The password gate exists because rewriting the broker address would redirect
 the alarm's whole Home Assistant integration. Treat it as a barrier against
 casual access and mistakes, not against someone who can sniff your LAN.
 
+### Panel clock sync
+
+Enable `CONFIG_NX8_SYNC_PANEL_CLOCK` under **NX-8 time** to sync the Hills
+Reliance 128 clock. The option defaults off and requires the Hills clock
+status format. Set the ESP32's POSIX timezone using the authenticated
+console's `tz` command, such as `tz AWST-8` for Perth.
+
+After an SNTP update and a successful supervision reply, the ESP32 looks for
+a valid panel clock report from the last 10 seconds. It writes only in an idle
+bus slot while the panel is disarmed and stable, and only when the clocks
+differ by at least 60 seconds. It checks again in one minute when the clocks
+agree, waits 30 seconds after a transmission failure, and waits an hour after
+a completed transmission. The console's `stats` command counts transmissions,
+acknowledgements, failures and in-sync checks. Verify the result on the panel
+keypad.
+
 ### After a crash
 
 `esp_reset_reason()` and any core dump are recorded at start-up: on screen under

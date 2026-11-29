@@ -16,4 +16,12 @@ config NX8_DEFAULT_TIMEZONE
         runtime with the console's `tz` command; that setting is stored and
         overrides this.
 
+config NX8_SYNC_PANEL_CLOCK
+    bool "Synchronize the Hills Reliance 128 panel clock"
+    default n
+    help
+        Compare a fresh Hills Reliance 128 clock report with the ESP32's
+        local time after SNTP sync. Write the panel clock if it differs by
+        at least a minute. Set the ESP32's POSIX timezone before enabling.
+
 endmenu

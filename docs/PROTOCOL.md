@@ -292,6 +292,37 @@ decodes to `1956`. A six-digit code presumably fills the trailing byte the same
 way; that is an inference from the spare byte, not something a six-digit panel
 has confirmed.
 
+### `0xe0` — panel clock write
+
+A TouchNav clock save on a Hills Reliance 128 used this long-form request. The
+panel sent an addressed `0x40` acknowledgement and subsequently broadcast the
+new time. This example is 09:47 on Thursday, 26 November 2026.
+
+```text
+108 e0 c0 | b0 70 05 b5 1a 1a 09 2f 2e 00 00 | 20 83
+```
+
+The keypad's address follows the type byte. The `b0 70 05` prefix precedes five
+binary date/time bytes: month in the upper nibble and weekday in the lower
+nibble (Sunday = 1), day of month, two-digit year, hour and minute. Both
+captured writes ended in `2e 00 00` before the CRC. These bytes are outside the
+five-byte count and their purpose remains unknown. The optional writer uses this
+format with the ESP32's own keypad address.
+
+The clock report is a short broadcast of type `0x01` with ten payload bytes.
+In this example, the final five payload bytes (`37 2f 09 1a b5`) show seconds,
+minutes, hour, day and packed month/weekday, corresponding to 09:47:55 on the
+same date as the write above. The year field remains unidentified.
+
+```text
+102 01 | 0c 75 80 68 01 37 2f 09 1a b5 | ad 77
+```
+
+The writer compares the reported local time plus the sample age with the
+ESP32's local time. It assumes the current year and adjusts for reports across
+the December/January boundary. It waits for a valid report no more than ten
+seconds old and a difference of at least 60 seconds before it writes.
+
 ### Installer programming — verified
 
 `*8` followed by the go-to-program code arrives as the ordinary `0xd0` message

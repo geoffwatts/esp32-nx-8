@@ -21,6 +21,9 @@ esp_err_t timesync_start(void);
 /** @brief True once the clock has been set from a time server. */
 bool timesync_valid(void);
 
+/** True after an SNTP callback on this boot and with a usable system clock. */
+bool timesync_received(void);
+
 /**
  * @brief Apply a POSIX timezone string, e.g. "EST5EDT,M3.2.0,M11.1.0".
  *
