@@ -124,7 +124,7 @@ static esp_err_t start_panel(void) {
     cfg.bus.tx_inverted = NX8_BUS_TX_INVERTED;
     cfg.bus.tx_open_drain = NX8_BUS_TX_OPEN_DRAIN;
     cfg.keypad_addr = NX8_KEYPAD_ADDR;
-    cfg.zone_count = NX8_ZONE_COUNT;
+    cfg.zone_count = CONFIG_NX8_ZONE_COUNT;
 
     esp_err_t err = nx8_panel_init(&cfg);
     if (err != ESP_OK) {

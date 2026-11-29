@@ -1,0 +1,13 @@
+menu "NX-8 MQTT"
+
+config NX8_MQTT_MAX_ZONE
+    int "Highest zone published to MQTT"
+    range 1 128
+    default 128
+    help
+        Cap Home Assistant binary_sensor discovery and per-zone state at this
+        zone number to limit entity count on large panels. Alarm attributes
+        and the touchscreen still use CONFIG_NX8_ZONE_COUNT. When set below
+        128, retained topics above the limit are retracted on connect.
+
+endmenu

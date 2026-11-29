@@ -1,5 +1,13 @@
 menu "NX-8 panel"
 
+config NX8_ZONE_COUNT
+    int "Number of zones in the keypad and MQTT"
+    range 1 128
+    default 8
+    help
+        Match the configured panel and expanders. Zones 49 through 128
+        become available as the panel reports their status banks.
+
 comment "Programming tables are compiled per panel."
 comment "A device talks to one panel; the rest are ~30-50 KB each."
 

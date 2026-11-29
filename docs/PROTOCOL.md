@@ -114,8 +114,9 @@ Addressed to `0x00`–`0x07`. Total length includes the two checksum bytes.
 | Type | Length | Meaning | Status |
 |---|---|---|---|
 | `0x18` | 12 | Partition status | verified |
-| `0x04` | 8 | Zone status — which zones are tripped | verified (first byte) |
-| `0x07` | 8 | Bypassed zones | verified (first byte) |
+| `0x04` | 8 | Zone status — which zones are tripped | verified (zones 1–16); 17–48 inferred |
+| `0x07` | 8 | Bypassed zones | verified (zones 1–8, 27); rest of 1–48 inferred |
+| `0x19` | 14 | Banked zone status (8 zones per bank) | partial (bypass verified to zone 96; trips above 48 inferred) |
 | `0x01` | 14 | Unknown | length verified |
 | `0x00`, `0x02`, `0x03`, `0x05`, `0x06`, `0x08`–`0x0d` | 8 | Unknown | length verified |
 
@@ -164,14 +165,45 @@ window makes a command bounce back to the state it just left.
 
 ### Zone status (`0x04`) and bypass (`0x07`)
 
-Six payload bytes, read as a bitmap: byte 2 bit 0 is zone 1.
+Six payload bytes (bytes 2–7), read as a 48-zone bitmap: byte 2 bit 0 is
+zone 1, continuing through byte 7 bit 7 (zone 48).
 
-Only bits 0–5 of byte 2 are confirmed — that is all the upstream firmware ever
-read. Bytes 3 onward are assumed to continue the bitmap, which would give 48
-zones, but nothing has verified it. Raise `NX8_ZONE_COUNT` accordingly.
+Observed on an NX-6v2 (byte 2, zones 1–6) and a Hills Reliance 128: `0x04`
+carried zones 9, 12 and 14 in payload byte 1 (message byte 3), and `0x07`
+carried a zone 27 bypass as `0x04` in payload byte 3 (message byte 5). The
+remaining bytes through zone 48 are inferred from the same bitmap layout.
 
-The panel reports a zone *trip*, not how long a zone stayed open, so a reader
-has to hold the state itself.
+`0x04` reports a zone *trip*, not how long the zone stayed open, so a reader
+has to hold the state itself. `0x07` reports the current bypass state as-is.
+
+### Banked zone status (`0x19`) — partial
+
+Used by larger panels to report zone state in eight-zone banks beyond the
+48-zone ceiling of `0x04` and `0x07`.
+
+```
+byte 0       destination address
+byte 1       0x19
+byte 2       bank number, zero-based (bank n covers zones 8n+1 through 8n+8)
+byte 3       active zones bitmap (bit 0 = lowest zone in bank)
+bytes 4-5    unknown
+byte 6       bypassed zones bitmap (bit 0 = lowest zone in bank)
+bytes 7-11   unknown
+bytes 12-13  checksum
+```
+
+Observed on a Hills Reliance 128:
+
+```
+bypass zone 96   payload: 0b 00 00 00 80 00 00 00 00 00
+clear  zone 96   payload: 0b 00 00 00 00 00 00 00 00 00
+```
+
+Bank `0x0b` (11) covers zones 89–96, and bit 7 of payload byte 4 (message
+byte 6) tracks zone 96's bypass state directly. Payload byte 1 (message
+byte 3) agreed with lower-zone trips on the same panel; physical open and
+restore above zone 48 is inferred from the bank layout and still needs
+hardware confirmation. The remaining payload bytes are not yet decoded.
 
 ## Messages to a keypad
 

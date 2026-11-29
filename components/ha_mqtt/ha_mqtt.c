@@ -31,6 +31,7 @@
 #include "mqtt_client.h"
 #include "nx8_panel/nx8_panel.h"
 #include "ota/ota.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "ha_mqtt";
 
@@ -40,7 +41,7 @@ static const char *TAG = "ha_mqtt";
  * so the assembled topic provably fits in TOPIC_MAX. */
 #define TOPIC_TAIL_MAX 48
 
-/* Longest object_id we build, e.g. "last_user" or "zone_48". */
+/* Longest object_id we build, e.g. "last_user" or "zone_128". */
 #define OBJECT_ID_MAX 24
 
 static ha_mqtt_config_t s_cfg;
@@ -82,8 +83,8 @@ static void topic(char *out, size_t len, const char *fmt, ...) {
     snprintf(out, len, "%s/%s/%s", s_cfg.prefix, s_cfg.node_id, tail);
 }
 
-static void pub(const char *t, const char *payload, bool retain) {
-    if (!s_client) return;
+static bool pub(const char *t, const char *payload, bool retain) {
+    if (!s_client) return false;
 
     /*
      * Publish synchronously rather than enqueueing.
@@ -107,10 +108,11 @@ static void pub(const char *t, const char *payload, bool retain) {
          * Home Assistant until its value happens to change again. */
         s_stats.dropped++;
         ESP_LOGW(TAG, "dropped %s (%s)", t, msg_id == -2 ? "outbox full" : "publish failed");
-        return;
+        return false;
     }
     s_stats.published++;
     ESP_LOGD(TAG, "-> %s = %s", t, payload);
+    return true;
 }
 
 static void pub_bool(const char *t, bool value) { pub(t, value ? "ON" : "OFF", true); }
@@ -155,12 +157,16 @@ static cJSON *entity_json(const char *object_id, const char *name, const char *s
     return root;
 }
 
+static void discovery_topic(char *out, size_t len, const char *component, const char *object_id) {
+    snprintf(out, len, "%s/%s/%s/%s/config",
+             s_cfg.discovery, component, s_cfg.node_id, object_id);
+}
+
 static void publish_discovery_doc(const char *component, const char *object_id, cJSON *doc) {
     char disc[TOPIC_MAX];
     char *payload = cJSON_PrintUnformatted(doc);
 
-    snprintf(disc, sizeof(disc), "%s/%s/%s/%s/config",
-             s_cfg.discovery, component, s_cfg.node_id, object_id);
+    discovery_topic(disc, sizeof(disc), component, object_id);
     if (payload) {
         pub(disc, payload, true);
         cJSON_free(payload);
@@ -176,6 +182,34 @@ static void publish_binary_sensor(const char *object_id, const char *name,
 }
 
 /* -------------------------------------------------------------- discovery */
+
+static int mqtt_zone_count(void) {
+    int panel_zones = nx8_panel_zone_count();
+    return panel_zones < CONFIG_NX8_MQTT_MAX_ZONE ? panel_zones : CONFIG_NX8_MQTT_MAX_ZONE;
+}
+
+/* Empty retained publishes remove records left by a build with a higher limit. */
+static bool clear_excluded_zones(void) {
+    if (CONFIG_NX8_MQTT_MAX_ZONE >= NX8_MAX_ZONES) return true;
+
+    int last_zone = mqtt_zone_count();
+    char object_id[OBJECT_ID_MAX];
+    for (int zone = last_zone + 1; zone <= NX8_MAX_ZONES; zone++) {
+        snprintf(object_id, sizeof(object_id), "zone_%d", zone);
+        discovery_topic(s_topic, sizeof(s_topic), "binary_sensor", object_id);
+        if (!pub(s_topic, "", true)) return false;
+
+        topic(s_topic, sizeof(s_topic), "zone/%d", zone);
+        if (!pub(s_topic, "", true)) return false;
+    }
+
+    for (int zone = NX8_LEGACY_ZONE_COUNT + 1; zone <= NX8_MAX_ZONES; zone += NX8_ZONES_PER_BANK) {
+        if (zone <= last_zone) continue;
+        topic(s_topic, sizeof(s_topic), "zone-bank/%d/available", (zone - 1) / NX8_ZONES_PER_BANK);
+        if (!pub(s_topic, "", true)) return false;
+    }
+    return true;
+}
 
 static void publish_discovery(void) {
     char state[TOPIC_MAX], cmd[TOPIC_MAX], attr[TOPIC_MAX];
@@ -197,13 +231,29 @@ static void publish_discovery(void) {
     cJSON_AddItemToObject(doc, "supported_features", features);
     publish_discovery_doc("alarm_control_panel", "alarm", doc);
 
-    /* One motion sensor per zone, matching how the reference firmware exposed
-     * them: the panel reports a trip, and nx8_panel holds it open for a while. */
-    for (int z = 1; z <= nx8_panel_zone_count(); z++) {
+    /* Preserve motion sensor discovery for the legacy zones and use
+     * bank availability for the upper zones. */
+    int zone_count = mqtt_zone_count();
+    for (int z = 1; z <= zone_count; z++) {
         snprintf(object_id, sizeof(object_id), "zone_%d", z);
         snprintf(name, sizeof(name), "Zone %d", z);
         topic(state, sizeof(state), "zone/%d", z);
-        publish_binary_sensor(object_id, name, state, "motion");
+        cJSON *zone = entity_json(object_id, name, state);
+        cJSON_AddStringToObject(zone, "dev_cla", "motion");
+        if (z > NX8_LEGACY_ZONE_COUNT) {
+            cJSON_DeleteItemFromObjectCaseSensitive(zone, "avty_t");
+            cJSON *availability = cJSON_AddArrayToObject(zone, "availability");
+            cJSON *device_online = cJSON_CreateObject();
+            cJSON *bank_seen = cJSON_CreateObject();
+            topic(attr, sizeof(attr), "status");
+            cJSON_AddStringToObject(device_online, "topic", attr);
+            topic(attr, sizeof(attr), "zone-bank/%d/available", (z - 1) / NX8_ZONES_PER_BANK);
+            cJSON_AddStringToObject(bank_seen, "topic", attr);
+            cJSON_AddItemToArray(availability, device_online);
+            cJSON_AddItemToArray(availability, bank_seen);
+            cJSON_AddStringToObject(zone, "availability_mode", "all");
+        }
+        publish_discovery_doc("binary_sensor", object_id, zone);
     }
 
     topic(state, sizeof(state), "ready");
@@ -334,9 +384,9 @@ static void publish_attributes(const nx8_panel_status_t *st) {
     cJSON_AddNumberToObject(doc, "last_user", st->last_user);
 
     cJSON *bypassed = cJSON_CreateArray();
-    for (int z = 0; z < nx8_panel_zone_count(); z++) {
-        if (st->zones_bypassed & ((uint64_t)1 << z)) {
-            cJSON_AddItemToArray(bypassed, cJSON_CreateNumber(z + 1));
+    for (int z = 1; z <= nx8_panel_zone_count(); z++) {
+        if (nx8_panel_zone_bypassed(st, z)) {
+            cJSON_AddItemToArray(bypassed, cJSON_CreateNumber(z));
         }
     }
     cJSON_AddItemToObject(doc, "bypassed_zones", bypassed);
@@ -359,11 +409,21 @@ static void publish_state(const nx8_panel_status_t *st, bool force) {
         pub(s_topic, nx8_arm_state_ha(st->state), true);
     }
 
-    for (int z = 0; z < nx8_panel_zone_count(); z++) {
-        uint64_t bit = (uint64_t)1 << z;
-        if (force || (st->zones_open & bit) != (s_published.zones_open & bit)) {
-            topic(s_topic2, sizeof(s_topic2), "zone/%d", z + 1);
-            pub_bool(s_topic2, st->zones_open & bit);
+    int zone_count = mqtt_zone_count();
+    for (int z = 1; z <= zone_count; z++) {
+        if (!nx8_panel_zone_known(st, z)) continue;
+        bool open = nx8_panel_zone_open(st, z);
+        if (force || !nx8_panel_zone_known(&s_published, z) ||
+            open != nx8_panel_zone_open(&s_published, z)) {
+            topic(s_topic2, sizeof(s_topic2), "zone/%d", z);
+            pub_bool(s_topic2, open);
+        }
+    }
+    for (int z = NX8_LEGACY_ZONE_COUNT + 1; z <= zone_count; z += NX8_ZONES_PER_BANK) {
+        bool known = nx8_panel_zone_known(st, z);
+        if (force || known != nx8_panel_zone_known(&s_published, z)) {
+            topic(s_topic2, sizeof(s_topic2), "zone-bank/%d/available", (z - 1) / NX8_ZONES_PER_BANK);
+            pub(s_topic2, known ? "online" : "offline", true);
         }
     }
 
@@ -473,9 +533,16 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
             char t[TOPIC_MAX];
 
             ESP_LOGI(TAG, "connected to %s", s_cfg.uri);
-            s_connected = true;
             s_state = HA_MQTT_CONNECTED;
             s_stats.connects++;
+
+            /* Invalidate broker-retained reports from a previous boot before
+             * the device announces itself. The publisher will restore known banks. */
+            int zone_count = mqtt_zone_count();
+            for (int z = NX8_LEGACY_ZONE_COUNT + 1; z <= zone_count; z += NX8_ZONES_PER_BANK) {
+                topic(t, sizeof(t), "zone-bank/%d/available", (z - 1) / NX8_ZONES_PER_BANK);
+                esp_mqtt_client_publish(s_client, t, "offline", 0, 1, true);
+            }
 
             topic(t, sizeof(t), "status");
             esp_mqtt_client_publish(s_client, t, "online", 0, 1, true);
@@ -489,6 +556,7 @@ static void mqtt_event_handler(void *args, esp_event_base_t base, int32_t event_
             /* Republish everything: discovery may have been purged, and HA may
              * have restarted since we last spoke. */
             s_have_published = false;
+            s_connected = true;
             xTaskNotifyGive(s_pub_task);
             break;
         }
@@ -528,6 +596,7 @@ static void on_panel_status(const nx8_panel_status_t *status, void *ctx) {
 static int64_t s_last_full_us;
 
 static void publisher_task(void *arg) {
+    bool cleanup_pending = false;
     for (;;) {
         /* Wake on a status change, and periodically so a reconnect that raced
          * with a quiet panel still gets its full republish. */
@@ -586,7 +655,10 @@ static void publisher_task(void *arg) {
         bool force = !s_have_published;
         if (force || due) {
             uint32_t before = s_stats.published;
-            if (force) publish_discovery();
+            if (force) {
+                publish_discovery();
+                cleanup_pending = true;
+            }
             publish_state(&st, true);
             s_last_full_us = now;
             if (force) {
@@ -596,6 +668,8 @@ static void publisher_task(void *arg) {
         } else if (memcmp(&st, &s_published, sizeof(st)) != 0) {
             publish_state(&st, false);
         }
+
+        if (cleanup_pending) cleanup_pending = !clear_excluded_zones();
     }
 }
 

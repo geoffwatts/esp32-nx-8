@@ -43,10 +43,17 @@ int nx8_target_from_partition(const nx8_partition_t *p) {
 uint64_t nx8_zone_bitmap(const uint8_t *msg, int zone_count) {
     uint64_t bits = 0;
 
-    for (int z = 0; z < zone_count && z < 48; z++) {
+    for (int z = 0; z < zone_count && z < NX8_LEGACY_ZONE_COUNT; z++) {
         if (msg[2 + z / 8] & (1u << (z % 8))) bits |= (uint64_t)1 << z;
     }
     return bits;
+}
+
+bool nx8_parse_zone_bank(const uint8_t *payload, int len, nx8_zone_bank_t *out) {
+    if (!payload || !out || len != NX8_ZONE_BANK_PAYLOAD_LEN ||
+        payload[0] >= NX8_MAX_ZONES / NX8_ZONES_PER_BANK) return false;
+    *out = (nx8_zone_bank_t){.bank = payload[0], .active = payload[1], .bypassed = payload[4]};
+    return true;
 }
 
 nx8_send_action_t nx8_decide_send(const nx8_send_ctx_t *ctx) {

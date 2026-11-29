@@ -154,6 +154,15 @@ static void cmd_status(void) {
         st.ready_to_arm ? " (ready)" : " (not ready)");
     out("zones     open 0x%llx  bypassed 0x%llx\r\n",
         (unsigned long long)st.zones_open, (unsigned long long)st.zones_bypassed);
+    if (nx8_panel_zone_count() > NX8_LEGACY_ZONE_COUNT) {
+        out("zones 49+ banks seen 0x%03x\r\n", (unsigned)st.upper_banks_seen);
+        for (int z = NX8_LEGACY_ZONE_COUNT + 1; z <= nx8_panel_zone_count(); z++) {
+            bool open = nx8_panel_zone_open(&st, z);
+            bool bypassed = nx8_panel_zone_bypassed(&st, z);
+            if (open || bypassed) out("  zone %d%s%s\r\n", z, open ? " active" : "",
+                                      bypassed ? " bypassed" : "");
+        }
+    }
     out("bus       %s\r\n", st.bus_ok ? "active" : "SILENT");
     out("address   0x%02x%s\r\n", nx8_panel_keypad_addr(),
         nx8_panel_surveying() ? "  (surveying, not answering yet)" : "");
@@ -189,6 +198,7 @@ static void cmd_stats(void) {
         panel.poll_acks, panel.poll_ack_failures);
     out("commands sent %" PRIu32 "  given up %" PRIu32 "\r\n",
         panel.commands_sent, panel.commands_abandoned);
+    out("zones    upper bank reports %" PRIu32 "\r\n", panel.upper_zone_bank_reports);
     out("bus      symbols %" PRIu32 "  framing %" PRIu32 "  overrun %" PRIu32 "\r\n",
         bus.symbols_received, bus.framing_errors, bus.queue_overruns);
     out("bus tx   sent %" PRIu32 "  timeouts %" PRIu32 "  rx restarts %" PRIu32 "/%" PRIu32 "\r\n",
@@ -695,10 +705,17 @@ static void handle_line(char *line, session_t *ses) {
         if (argc < 2) {
             out("usage: %s <zone>\r\n", cmd);
         } else {
-            int z = atoi(argv[1]);
+            int max_zone = nx8_panel_zone_count();
+            if (max_zone > NX8_LEGACY_ZONE_COUNT) max_zone = NX8_LEGACY_ZONE_COUNT;
+            char *end;
+            long z = strtol(argv[1], &end, 10);
+            if (*end || end == argv[1] || z < 1 || z > max_zone) {
+                out("zone must be 1..%d\r\n", max_zone);
+                return;
+            }
             esp_err_t err = nx8_zone_bypass((uint8_t)z, want);
             if (err == ESP_OK) {
-                out("zone %d %s\r\n", z, want ? "bypassed" : "not bypassed");
+                out("zone %ld %s\r\n", z, want ? "bypassed" : "not bypassed");
             } else {
                 out("failed: %s\r\n", esp_err_to_name(err));
             }

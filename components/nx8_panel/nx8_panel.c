@@ -19,7 +19,7 @@
 
 static const char *TAG = "nx8_panel";
 
-/* Longest message we decode is the ten-byte partition status plus its CRC. */
+/* Accommodates banked zone status, including its header and CRC. */
 #define NX8_MSG_MAX 16
 
 #define NX8_MAX_OBSERVERS 4
@@ -358,7 +358,7 @@ void nx8_panel_addr_census(uint32_t out[256]) {
 }
 
 /* Tick at which each zone stops being reported as open. */
-static TickType_t s_zone_deadline[NX8_MAX_ZONES];
+static TickType_t s_zone_deadline[NX8_LEGACY_ZONE_COUNT];
 
 /* ------------------------------------------------------------- publishing */
 
@@ -537,22 +537,13 @@ static void parse_partition(void) {
     publish();
 }
 
-/** Read a zone bitmap out of the six payload bytes of a status message. */
-static uint64_t zone_bitmap(void) {
-    uint64_t bits = 0;
-    for (int z = 0; z < s_cfg.zone_count; z++) {
-        if (s_msg[2 + z / 8] & (1u << (z % 8))) bits |= (uint64_t)1 << z;
-    }
-    return bits;
-}
-
 /** Triggered zones, message 0x04. */
 static void parse_zones(void) {
-    uint64_t bits = zone_bitmap();
+    uint64_t bits = nx8_zone_bitmap(s_msg, s_cfg.zone_count);
     TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_cfg.zone_hold_ms);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    for (int z = 0; z < s_cfg.zone_count; z++) {
+    for (int z = 0; z < s_cfg.zone_count && z < NX8_LEGACY_ZONE_COUNT; z++) {
         if (bits & ((uint64_t)1 << z)) {
             /* The panel reports the trip, not the duration, so hold the zone
              * open for a while and let each fresh report extend it. */
@@ -567,7 +558,7 @@ static void parse_zones(void) {
 
 /** Bypassed zones, message 0x07. Reported as-is, with no hold time. */
 static void parse_bypass(void) {
-    uint64_t bits = zone_bitmap();
+    uint64_t bits = nx8_zone_bitmap(s_msg, s_cfg.zone_count);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_status.zones_bypassed = bits;
@@ -576,12 +567,30 @@ static void parse_bypass(void) {
     publish();
 }
 
+static void parse_upper_zone_bank(void) {
+    nx8_zone_bank_t report;
+    if (!nx8_parse_zone_bank(&s_msg[2], NX8_ZONE_BANK_PAYLOAD_LEN, &report) ||
+        report.bank < NX8_LEGACY_ZONE_BANKS ||
+        report.bank * NX8_ZONES_PER_BANK >= s_cfg.zone_count) return;
+
+    int remain = s_cfg.zone_count - report.bank * NX8_ZONES_PER_BANK;
+    uint8_t mask = remain < NX8_ZONES_PER_BANK ? (uint8_t)((1u << remain) - 1u) : 0xffu;
+    int bank = report.bank - NX8_LEGACY_ZONE_BANKS;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_status.upper_zones_open[bank] = report.active & mask;
+    s_status.upper_zones_bypassed[bank] = report.bypassed & mask;
+    s_status.upper_banks_seen |= (uint16_t)(1u << bank);
+    xSemaphoreGive(s_mutex);
+    s_diag.upper_zone_bank_reports++;
+    publish();
+}
+
 static void expire_zones(void) {
     TickType_t now = xTaskGetTickCount();
     bool any = false;
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    for (int z = 0; z < s_cfg.zone_count; z++) {
+    for (int z = 0; z < s_cfg.zone_count && z < NX8_LEGACY_ZONE_COUNT; z++) {
         if ((s_status.zones_open & ((uint64_t)1 << z)) &&
             (int32_t)(now - s_zone_deadline[z]) >= 0) {
             s_status.zones_open &= ~((uint64_t)1 << z);
@@ -690,6 +699,15 @@ static bool handle_status_message(void) {
                 clean = read_payload(10, 12); /* another partition; drop its CRC */
             }
             break;
+        case 0x19: { /* banked zone status */
+            trace_note("  zone bank");
+            int end = 2 + NX8_ZONE_BANK_PAYLOAD_LEN;
+            if (read_payload(2, end) && crc_ok(end)) {
+                parse_upper_zone_bank();
+                clean = true;
+            }
+            break;
+        }
         case 0x01:
             if (read_payload(2, 12)) clean = crc_ok(12);
             break;
@@ -768,6 +786,7 @@ static void mark_bus(bool ok) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     bool changed = s_status.bus_ok != ok;
     s_status.bus_ok = ok;
+    if (!ok) s_status.upper_banks_seen = 0;
     xSemaphoreGive(s_mutex);
 
     if (!changed) return;
@@ -1239,6 +1258,27 @@ void nx8_panel_get_status(nx8_panel_status_t *out_status) {
     xSemaphoreGive(s_mutex);
 }
 
+bool nx8_panel_zone_known(const nx8_panel_status_t *status, int zone) {
+    if (!status || zone < 1 || zone > NX8_MAX_ZONES) return false;
+    if (zone <= NX8_LEGACY_ZONE_COUNT) return true;
+    int bank = (zone - NX8_LEGACY_ZONE_COUNT - 1) / NX8_ZONES_PER_BANK;
+    return (status->upper_banks_seen & (1u << bank)) != 0;
+}
+
+bool nx8_panel_zone_open(const nx8_panel_status_t *status, int zone) {
+    if (!nx8_panel_zone_known(status, zone)) return false;
+    if (zone <= NX8_LEGACY_ZONE_COUNT) return (status->zones_open >> (zone - 1)) & 1;
+    int index = zone - NX8_LEGACY_ZONE_COUNT - 1;
+    return (status->upper_zones_open[index / NX8_ZONES_PER_BANK] >> (index % NX8_ZONES_PER_BANK)) & 1;
+}
+
+bool nx8_panel_zone_bypassed(const nx8_panel_status_t *status, int zone) {
+    if (!nx8_panel_zone_known(status, zone)) return false;
+    if (zone <= NX8_LEGACY_ZONE_COUNT) return (status->zones_bypassed >> (zone - 1)) & 1;
+    int index = zone - NX8_LEGACY_ZONE_COUNT - 1;
+    return (status->upper_zones_bypassed[index / NX8_ZONES_PER_BANK] >> (index % NX8_ZONES_PER_BANK)) & 1;
+}
+
 uint8_t nx8_panel_zone_count(void) { return s_cfg.zone_count; }
 
 uint8_t nx8_panel_keypad_addr(void) { return s_cfg.keypad_addr; }
@@ -1526,11 +1566,13 @@ esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
     uint8_t enter[2] = {NX8_BTN_BYPASS, 0x01};
     uint8_t pick[1];
 
-    if (zone < 1 || zone > nx8_panel_zone_count()) return ESP_ERR_INVALID_ARG;
+    if (zone < 1 || zone > nx8_panel_zone_count() || zone > NX8_LEGACY_ZONE_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     nx8_panel_status_t st;
     nx8_panel_get_status(&st);
-    bool now = (st.zones_bypassed & ((uint64_t)1 << (zone - 1))) != 0;
+    bool now = nx8_panel_zone_bypassed(&st, zone);
     if (now == bypassed) return ESP_OK; /* a toggle sent here would undo it */
 
     pick[0] = (uint8_t)(zone - 1);
@@ -1546,7 +1588,7 @@ esp_err_t nx8_zone_bypass(uint8_t zone, bool bypassed) {
     for (int i = 0; i < 20; i++) {
         vTaskDelay(pdMS_TO_TICKS(200));
         nx8_panel_get_status(&st);
-        now = (st.zones_bypassed & ((uint64_t)1 << (zone - 1))) != 0;
+        now = nx8_panel_zone_bypassed(&st, zone);
         if (now == bypassed) return ESP_OK;
     }
     return ESP_ERR_INVALID_RESPONSE;

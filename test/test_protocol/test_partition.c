@@ -135,6 +135,40 @@ void test_zone_bitmap_respects_the_zone_count(void) {
     TEST_ASSERT_EQUAL_HEX64(0xff, nx8_zone_bitmap(msg, 8));
 }
 
+void test_zone_bitmap_stops_at_zone_48(void) {
+    const uint8_t msg[] = {0, 4, 0, 0, 0, 0, 0, 0x80, 0xff, 0xff};
+    TEST_ASSERT_EQUAL_HEX64(UINT64_C(1) << 47, nx8_zone_bitmap(msg, NX8_MAX_ZONES));
+}
+
+void test_zone_bank_decodes_zone_96_bypass_and_clear(void) {
+    const uint8_t bypass[] = {0x0b, 0, 0, 0, 0x80, 0, 0, 0, 0, 0};
+    const uint8_t clear[] = {0x0b, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    nx8_zone_bank_t report;
+
+    TEST_ASSERT_TRUE(nx8_parse_zone_bank(bypass, sizeof(bypass), &report));
+    TEST_ASSERT_EQUAL_UINT8(11, report.bank);
+    TEST_ASSERT_EQUAL_HEX8(0, report.active);
+    TEST_ASSERT_EQUAL_HEX8(0x80, report.bypassed);
+    TEST_ASSERT_TRUE(nx8_parse_zone_bank(clear, sizeof(clear), &report));
+    TEST_ASSERT_EQUAL_HEX8(0, report.active);
+    TEST_ASSERT_EQUAL_HEX8(0, report.bypassed);
+}
+
+void test_zone_bank_accepts_zone_128_and_rejects_invalid_reports(void) {
+    uint8_t payload[] = {15, 0x80, 0, 0, 0, 0, 0, 0, 0, 0};
+    nx8_zone_bank_t report;
+
+    TEST_ASSERT_TRUE(nx8_parse_zone_bank(payload, sizeof(payload), &report));
+    TEST_ASSERT_EQUAL_UINT8(15, report.bank);
+    TEST_ASSERT_EQUAL_HEX8(0x80, report.active);
+    TEST_ASSERT_FALSE(nx8_parse_zone_bank(NULL, sizeof(payload), &report));
+    TEST_ASSERT_FALSE(nx8_parse_zone_bank(payload, sizeof(payload), NULL));
+    TEST_ASSERT_FALSE(nx8_parse_zone_bank(payload, sizeof(payload) - 1, &report));
+    TEST_ASSERT_FALSE(nx8_parse_zone_bank(payload, sizeof(payload) + 1, &report));
+    payload[0] = 16;
+    TEST_ASSERT_FALSE(nx8_parse_zone_bank(payload, sizeof(payload), &report));
+}
+
 void test_ha_state_names_are_the_ones_home_assistant_expects(void) {
     TEST_ASSERT_EQUAL_STRING("disarmed", nx8_arm_state_ha(NX8_ARM_DISARMED));
     TEST_ASSERT_EQUAL_STRING("armed_away", nx8_arm_state_ha(NX8_ARM_ARMED_AWAY));
