@@ -276,6 +276,20 @@ The password gate exists because rewriting the broker address would redirect
 the alarm's whole Home Assistant integration. Treat it as a barrier against
 casual access and mistakes, not against someone who can sniff your LAN.
 
+### Panel clock sync
+
+Enable `CONFIG_NX8_SYNC_PANEL_CLOCK` under **NX-8 time** (off by default) to
+keep a Hills Reliance 128 panel clock aligned with SNTP. Set the local POSIX
+timezone first with the authenticated console's `tz` command, e.g.
+`tz EST5EDT,M3.2.0,M11.1.0`.
+
+Once SNTP has synced and the panel is supervising this keypad, the firmware
+compares fresh `0x01` clock broadcasts against local time and writes the clock
+in an idle bus slot while the panel is disarmed and stable whenever drift
+reaches 60 seconds. Transmission, acknowledgement, failure and in-sync counters
+appear in the console's `stats` output; see [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
+for the wire format.
+
 ### After a crash
 
 `esp_reset_reason()` and any core dump are recorded at start-up: on screen under

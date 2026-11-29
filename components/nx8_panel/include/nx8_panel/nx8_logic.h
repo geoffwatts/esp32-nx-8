@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 
 /* Internal target numbering, kept from the reference firmware. */
 #define NX8_TGT_AWAY 1
@@ -66,6 +67,26 @@ nx8_arm_state_t nx8_state_from_partition(const nx8_partition_t *p);
 
 /** Internal target matching a set of flags: NX8_TGT_AWAY / STAY / OFF. */
 int nx8_target_from_partition(const nx8_partition_t *p);
+
+/** Local date and time in an R128 system status report. The year is absent. */
+#define NX8_R128_CLOCK_STATUS_LEN 10
+typedef struct {
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
+} nx8_panel_clock_t;
+
+bool nx8_r128_clock_parse(const uint8_t *payload, int len, nx8_panel_clock_t *out);
+
+/** Compare a parsed report with local wall time after allowing for sample age. */
+bool nx8_r128_clock_needs_sync(const nx8_panel_clock_t *panel, const struct tm *local,
+                               unsigned sample_age_seconds);
+
+/** Native panel date and time write body, without header or CRC. */
+#define NX8_CLOCK_BODY_LEN 11
+void nx8_clock_build_body(const struct tm *local, uint8_t out[NX8_CLOCK_BODY_LEN]);
 
 /**
  * Zone bitmap from a status message's six payload bytes.

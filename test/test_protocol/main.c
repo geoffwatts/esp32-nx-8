@@ -155,6 +155,12 @@ void test_the_original_family_panels_differ(void);
 void test_the_v2_panels_share_one_map(void);
 void test_every_panel_name_round_trips(void);
 
+/* test_clock.c */
+void test_r128_clock_reports_validate_the_calendar_and_time(void);
+void test_r128_clock_drift_counts_sample_age_in_both_directions(void);
+void test_r128_clock_compares_across_month_and_year_boundaries(void);
+void test_native_clock_write_matches_touchnav_capture(void);
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -286,6 +292,11 @@ int main(void) {
     RUN_TEST(test_idle_flushes_against_the_idle_level);
     RUN_TEST(test_idle_with_nothing_in_flight_emits_nothing);
     RUN_TEST(test_idle_is_polarity_independent);
+
+    RUN_TEST(test_native_clock_write_matches_touchnav_capture);
+    RUN_TEST(test_r128_clock_reports_validate_the_calendar_and_time);
+    RUN_TEST(test_r128_clock_drift_counts_sample_age_in_both_directions);
+    RUN_TEST(test_r128_clock_compares_across_month_and_year_boundaries);
 
     return UNITY_END();
 }

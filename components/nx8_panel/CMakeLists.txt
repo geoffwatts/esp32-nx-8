@@ -10,6 +10,7 @@ idf_component_register(
           nx8_bus
           evlog
           storage
+          timesync
           esp_timer
           esp_system
 )

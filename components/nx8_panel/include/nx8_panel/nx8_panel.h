@@ -224,6 +224,10 @@ typedef struct {
     uint32_t timeouts;          /*!< a message stopped part-way through */
     uint32_t poll_acks;         /*!< supervision polls answered */
     uint32_t poll_ack_failures; /*!< ...and ones we failed to answer */
+    uint32_t clock_frames_sent;
+    uint32_t clock_acks;
+    uint32_t clock_send_failures;
+    uint32_t clock_in_sync;
     uint32_t commands_sent;
     uint32_t commands_abandoned;
 } nx8_panel_diag_t;

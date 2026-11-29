@@ -116,7 +116,7 @@ Addressed to `0x00`–`0x07`. Total length includes the two checksum bytes.
 | `0x18` | 12 | Partition status | verified |
 | `0x04` | 8 | Zone status — which zones are tripped | verified (first byte) |
 | `0x07` | 8 | Bypassed zones | verified (first byte) |
-| `0x01` | 14 | Unknown | length verified |
+| `0x01` | 14 | System status (last 5 payload bytes carry panel clock on Hills Reliance 128) | length verified; clock fields partial (Reliance 128) |
 | `0x00`, `0x02`, `0x03`, `0x05`, `0x06`, `0x08`–`0x0d` | 8 | Unknown | length verified |
 
 `0x0d` is absent from the upstream firmware but appears on a live NX-6v2 with
@@ -291,6 +291,45 @@ Code digits are packed two per byte, first digit in the low nibble — `91 65`
 decodes to `1956`. A six-digit code presumably fills the trailing byte the same
 way; that is an inference from the spare byte, not something a six-digit panel
 has confirmed.
+
+### Panel clock (`0xe0` / `0x01`) — partial
+
+Captured from a TouchNav keypad saving the clock on a Hills Reliance 128; not
+verified on an NX-6v2.
+
+The write is a long-form `0x60` frame (`0xe0`, with the sending keypad's
+address following the type byte). The panel answers with an addressed `0x40`
+acknowledgement and reflects the new time in its `0x01` broadcasts:
+
+```
+08 e0 c0 | b0 70 05 b5 1a 1a 09 2f 2e 00 00   keypad → panel, set 09:47 Thu 26 Nov 2026
+c0 40                                         panel → keypad, acknowledged
+02 01    | 0c 75 80 68 01 37 2f 09 1a b5      panel broadcast, 09:47:55 Thu 26 Nov
+```
+
+Write payload (11 bytes, excluding header and Fletcher-16 checksum `20 83` for
+the example above):
+
+| Payload offset | Example | Meaning | Status |
+|---|---|---|---|
+| `0`–`2` | `b0 70 05` | Prefix; `0x05` matches the five time bytes that follow | observed |
+| `3` | `b5` | Month in high nibble (`1`–`12`), weekday in low nibble (Sunday = `1`) | verified (Reliance 128) |
+| `4` | `1a` | Day of month (`1`–`31`, binary) | verified (Reliance 128) |
+| `5` | `1a` | Two-digit year (`0`–`99`, binary) | verified (Reliance 128) |
+| `6` | `09` | Hour (`0`–`23`, binary) | verified (Reliance 128) |
+| `7` | `2f` | Minute (`0`–`59`, binary) | verified (Reliance 128) |
+| `8`–`10` | `2e 00 00` | Trailing bytes outside the five-byte count; constant across captures | unknown |
+
+Broadcast payload (`0x01`, 10 bytes, short form, checksum `ad 77` above):
+
+| Payload offset | Example | Meaning | Status |
+|---|---|---|---|
+| `0`–`4` | `0c 75 80 68 01` | Other system status bytes; no year byte identified | unknown |
+| `5` | `37` | Second (`0`–`59`, binary) | verified (Reliance 128) |
+| `6` | `2f` | Minute (`0`–`59`, binary) | verified (Reliance 128) |
+| `7` | `09` | Hour (`0`–`23`, binary) | verified (Reliance 128) |
+| `8` | `1a` | Day of month (`1`–`31`, binary) | verified (Reliance 128) |
+| `9` | `b5` | Month in high nibble (`1`–`12`), weekday in low nibble (Sunday = `1`) | verified (Reliance 128) |
 
 ### Installer programming — verified
 
